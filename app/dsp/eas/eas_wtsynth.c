@@ -602,7 +602,7 @@ static EAS_BOOL WT_UpdateVoice (S_VOICE_MGR *pVoiceMgr, S_SYNTH *pSynth, S_SYNTH
     }
 
     /* call into engine to generate samples */
-    intFrame.pAudioBuffer = pVoiceMgr->voiceBuffer;
+    intFrame.pAudioBuffer = pMixBuffer == pVoiceMgr->shareVoice[1] ? pVoiceMgr->voiceBuffer2 : pVoiceMgr->voiceBuffer;
     intFrame.pMixBuffer = pMixBuffer;
     intFrame.numSamples = numSamples;
 

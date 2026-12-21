@@ -14,24 +14,32 @@ volatile uint8_t gm_program[GM_NCH];
 volatile float gm_level;
 
 static EAS_DATA_HANDLE eas;
-static EAS_HANDLE stream;
+static EAS_HANDLE stream, song_stream;             /* the keys and MIDI in; the built-in song */
+#define SONG_MSG (1u << 24)
+#define STREAM(m) ((m) & SONG_MSG ? song_stream : stream)
+extern int (*vm_split_run)(void (*fn)(uint32_t), uint32_t arg);   /* eas_voicemgt.c */
+extern int (*vm_split_wait)(void);
 static int ready;
 static int skipped;                               /* gm_skip ran: every note off at the next render */
-static int poly = GM_VOICES;                      /* the polyphony now: gm_overload lowers it */
+static int poly = GM_VOICES_1, poly_max = GM_VOICES_1;   /* the polyphony now: gm_overload lowers it */
+static volatile uint8_t poly_reset;
 
 /* the queue: 3-byte messages, the main loop writes, the render reads */
 #define QN 256u
 static uint32_t q[QN];
 static volatile uint32_t q_w, q_r;
-void gm_midi(uint32_t st, uint32_t d1, uint32_t d2)
+static void post(uint32_t st, uint32_t d1, uint32_t d2, uint32_t song)
 {
     uint32_t w = q_w;
     if (w - q_r >= QN)
         return;
-    q[w % QN] = (st & 0xFFu) | (d1 & 0x7Fu) << 8 | (d2 & 0x7Fu) << 16;
+    q[w % QN] = (st & 0xFFu) | (d1 & 0x7Fu) << 8 | (d2 & 0x7Fu) << 16 | song;
     BARRIER();
     q_w = w + 1;
 }
+void gm_midi(uint32_t st, uint32_t d1, uint32_t d2) { post(st, d1, d2, 0); }
+void gm_song_midi(uint32_t st, uint32_t d1, uint32_t d2) { post(st, d1, d2, SONG_MSG); }
+void gm_poly_full(void) { poly_reset = 1; }
 void gm_panic(void)
 {
     for (uint32_t ch = 0; ch < GM_NCH; ch++) {
@@ -50,9 +58,9 @@ static void drain(void)
     for (uint32_t i = 0; i < held_n; i++) {
         uint32_t m = held[i];
         EAS_U8 b[3] = {(EAS_U8)m, (EAS_U8)(m >> 8), (EAS_U8)(m >> 16)};
-        if ((m & 0xF0u) == 0xC0u)
+        if ((m & 0xF0u) == 0xC0u && !(m & SONG_MSG))
             gm_program[b[0] & 15u] = b[1];
-        EAS_WriteMIDIStream(eas, stream, b, (m & 0xF0u) == 0xC0u ? 2 : 3);
+        EAS_WriteMIDIStream(eas, STREAM(m), b, (m & 0xF0u) == 0xC0u ? 2 : 3);
     }
     held_n = 0;
     while (q_r != q_w) {
@@ -61,9 +69,9 @@ static void drain(void)
         uint32_t st = b[0] & 0xF0u;
         BARRIER();
         q_r++;
-        if (st == 0xC0u)
+        if (st == 0xC0u && !(m & SONG_MSG))
             gm_program[b[0] & 15u] = b[1];
-        EAS_WriteMIDIStream(eas, stream, b, (st == 0xC0u || st == 0xD0u) ? 2 : 3);
+        EAS_WriteMIDIStream(eas, STREAM(m), b, (st == 0xC0u || st == 0xD0u) ? 2 : 3);
     }
 }
 
@@ -87,12 +95,20 @@ static inline int32_t soft24(int32_t x)
 
 int gm_init(void)
 {
-    if (EAS_Init(&eas) != EAS_SUCCESS || EAS_OpenMIDIStream(eas, &stream, NULL) != EAS_SUCCESS)
+    if (EAS_Init(&eas) != EAS_SUCCESS || EAS_OpenMIDIStream(eas, &stream, NULL) != EAS_SUCCESS ||
+        EAS_OpenMIDIStream(eas, &song_stream, NULL) != EAS_SUCCESS)
         return -1;
     EAS_SetSynthPolyphony(eas, 0, poly);          /* not the library's 64: ~2.5% CPU a voice */
     EAS_SetVolume(eas, NULL, GM_EAS_VOLUME);
     ready = 1;
     return 0;
+}
+void gm_cores(int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void))
+{
+    vm_split_wait = wait;
+    vm_split_run = run;
+    poly = poly_max = GM_VOICES;
+    EAS_SetSynthPolyphony(eas, 0, poly);
 }
 
 /* 2x up: each EAS sample and the halfway point to the next (linear), one sample late */
@@ -112,7 +128,13 @@ void gm_render(int32_t *out, uint32_t n, uint32_t gain_q12)
         for (uint32_t ch = 0; ch < GM_NCH; ch++) {
             EAS_U8 off[3] = {(EAS_U8)(0xB0u | ch), 120, 0};   /* all sound off */
             EAS_WriteMIDIStream(eas, stream, off, 3);
+            EAS_WriteMIDIStream(eas, song_stream, off, 3);
         }
+    }
+    if (poly_reset) {
+        poly_reset = 0;
+        poly = poly_max;
+        EAS_SetSynthPolyphony(eas, 0, poly);
     }
     drain();
     while (n >= 2) {
@@ -157,7 +179,7 @@ void gm_skip(int32_t *out, uint32_t n)
         q_r++;
         if ((st == 0xB0u || st == 0xC0u || st == 0xE0u) && held_n < HELD_N)
             held[held_n++] = m;
-        if (st == 0xC0u)
+        if (st == 0xC0u && !(m & SONG_MSG))
             gm_program[m & 15u] = (uint8_t)((m >> 8) & 0x7Fu);   /* what the channel will play, known now */
     }
     skipped = 1;

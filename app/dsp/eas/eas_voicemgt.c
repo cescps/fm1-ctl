@@ -31,6 +31,7 @@
 */
 
 /* includes */
+#include <stdint.h>
 #include "eas.h"
 #include "eas_options.h"
 #include "eas_data.h"
@@ -3038,6 +3039,58 @@ static void VMSendClamp(const EAS_I32 *sum, EAS_PCM *out)
 }
 #endif
 
+/* Two cores: the voices' synthesis split in two shares, each into its own buffers. vm_split_run hands a job to the second
+ * core (1 = taken), vm_split_wait waits for it (0 = done); NULL: one core does it all. The sums are integers, so the
+ * result is the same to the bit either way. */
+int (*vm_split_run)(void (*fn)(uint32_t), uint32_t arg);
+int (*vm_split_wait)(void);
+#define SPLIT_MIN 4
+static S_VOICE_MGR *splitMgr;
+
+static void VMRenderShare (S_VOICE_MGR *pVoiceMgr, EAS_INT share, EAS_I32 *mix, EAS_I32 *reverb, EAS_I32 *chorus)
+{
+    EAS_I32 *b = pVoiceMgr->shareVoice[share];
+    EAS_INT k, i;
+    EAS_U8 sent = 0;
+    for (k = 0; k < pVoiceMgr->shareN[share]; k++)
+    {
+        const EAS_INT voiceNum = pVoiceMgr->shareList[share][k];
+        S_SYNTH_VOICE *pSynthVoice = &pVoiceMgr->voices[voiceNum];
+        const EAS_U8 channel = pSynthVoice->channel;
+        S_SYNTH *pSynth = pVoiceMgr->pSynth[channel >> 4];
+        const EAS_I32 rev = pSynth->reverbEnabled ? pSynth->reverbSendLevels[channel & 15] : 0;
+        const EAS_I32 cho = pSynth->chorusEnabled ? pSynth->chorusSendLevels[channel & 15] : 0;
+
+        pVoiceMgr->shareDone[voiceNum] = GetSynthPtr(voiceNum)->pfUpdateVoice(pVoiceMgr, pSynth, pSynthVoice,
+            GetAdjustedVoiceNum(voiceNum), b, pVoiceMgr->shareSamples) == EAS_TRUE;
+        for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+            mix[i] += b[i];
+        if (rev)
+        {
+            sent |= 1;
+            for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+                reverb[i] += b[i] * rev / 128;
+        }
+        if (cho)
+        {
+            sent |= 2;
+            for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+                chorus[i] += b[i] * cho / 128;
+        }
+    }
+    pVoiceMgr->shareSent[share] = sent;
+}
+
+static void VMSecondShare (uint32_t arg)
+{
+    S_VOICE_MGR *m = splitMgr;
+    (void) arg;
+    EAS_HWMemSet(m->share2Mix, 0, sizeof(m->share2Mix));
+    EAS_HWMemSet(m->share2Reverb, 0, sizeof(m->share2Reverb));
+    EAS_HWMemSet(m->share2Chorus, 0, sizeof(m->share2Chorus));
+    VMRenderShare(m, 1, m->share2Mix, m->share2Reverb, m->share2Chorus);
+}
+
 /*----------------------------------------------------------------------------
  * VMAddSamples()
  *----------------------------------------------------------------------------
@@ -3059,119 +3112,87 @@ static void VMSendClamp(const EAS_I32 *sum, EAS_PCM *out)
 EAS_I32 VMAddSamples (S_VOICE_MGR *pVoiceMgr, EAS_I32 *pMixBuffer, EAS_I32 numSamples)
 {
     S_SYNTH *pSynth;
-    EAS_INT voicesRendered;
-    EAS_INT voiceNum;
-    EAS_BOOL done;
+    EAS_INT voicesRendered = 0, voiceNum, i;
+    EAS_BOOL reverbProcess, chorusProcess, split;
 
-    EAS_I32 synthBuffer[NUM_OUTPUT_CHANNELS * BUFFER_SIZE_IN_MONO_SAMPLES];
-    EAS_BOOL reverbProcess = EAS_FALSE;
-    EAS_BOOL chorusProcess = EAS_FALSE;
-
-    EAS_U16 sendLevel;
-
-    /* Ctl (from Polly): the sends are summed in 32 bits and clamped to the effects' 16 (summed in 16 they wrapped: loud
-     * notes with full sends burst into noise) */
-#ifdef _CC_CHORUS
     EAS_HWMemSet(pVoiceMgr->chorusSendSum, 0, sizeof(pVoiceMgr->chorusSendSum));
-#endif
-
-#ifdef _CC_REVERB
     EAS_HWMemSet(pVoiceMgr->reverbSendSum, 0, sizeof(pVoiceMgr->reverbSendSum));
-#endif
+    pVoiceMgr->shareSamples = numSamples;
+    pVoiceMgr->shareN[0] = pVoiceMgr->shareN[1] = 0;
 
-    voicesRendered = 0;
+    /* the voices to render; from SPLIT_MIN of them, every other one is the second core's */
     for (voiceNum = 0; voiceNum < MAX_SYNTH_VOICES; voiceNum++)
     {
         S_SYNTH_VOICE* pSynthVoice = &pVoiceMgr->voices[voiceNum];
-        const EAS_U8 channel = pSynthVoice->channel;
-
-        /* retarget stolen voices */
-        // TODO: do we really need gain <= 0
         if ((pSynthVoice->voiceState == eVoiceStateStolen) && (pSynthVoice->gain <= 0))
             VMRetargetStolenVoice(pVoiceMgr, voiceNum);
-
-        /* get pointer to virtual synth */
-        pSynth = pVoiceMgr->pSynth[channel >> 4];
-
-        /* synthesize active voices */
         if (pSynthVoice->voiceState != eVoiceStateFree)
-        {
-            done = GetSynthPtr(voiceNum)->pfUpdateVoice(pVoiceMgr, pSynth, &pVoiceMgr->voices[voiceNum], GetAdjustedVoiceNum(voiceNum), synthBuffer, numSamples);
             voicesRendered++;
-
-            // add the samples to the mix buffer and reverb and chorus buffer
-            for (EAS_INT i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++) {
-#if defined(_HYBRID_SYNTH)
-                // The attenuation here goes in two directions
-                if (pSynth->isHybridLibrary && voiceNum < NUM_PRIMARY_VOICES) {
-                    if (voiceNum < NUM_PRIMARY_VOICES) { // WT voice
-                        synthBuffer[i] <<= FM_OUTPUT_GAIN_ATTEN / 2;
-                    } else { // FM voice
-                        synthBuffer[i] >>= FM_OUTPUT_GAIN_ATTEN / 2;
-                    }
-                }
-#endif
-                pMixBuffer[i] += synthBuffer[i];
-
-                // these effect modules have 16bit IO
-#ifdef _CC_REVERB
-#if defined(DLS_SYNTHESIZER)
-                if (pSynthVoice->regionIndex & FLAG_RGN_IDX_DLS_SYNTH) {
-                    const S_DLS_ARTICULATION* pDLSArt = &pSynth->pDLS->pDLSArticulations[pVoiceMgr->wtVoices[voiceNum].artIndex];
-                    sendLevel = pDLSArt->reverbSend * 128 / 1000;
-                    sendLevel += pSynth->reverbSendLevels[channel & 15] * pDLSArt->cc91ToReverbSend / 1000;
-                } else 
-#endif
-                {
-                    sendLevel = pSynth->reverbSendLevels[channel & 15];
-                }
-                if (pSynth->reverbEnabled && sendLevel != 0) {
-                    pVoiceMgr->reverbSendSum[i] += synthBuffer[i] * sendLevel / 128;
-                    reverbProcess = EAS_TRUE;
-                }
-#endif
-
-#ifdef _CC_CHORUS
-#if defined(DLS_SYNTHESIZER)
-                if (pSynthVoice->regionIndex & FLAG_RGN_IDX_DLS_SYNTH) {
-                    const S_DLS_ARTICULATION* pDLSArt = &pSynth->pDLS->pDLSArticulations[pVoiceMgr->wtVoices[voiceNum].artIndex];
-                    sendLevel = pDLSArt->chorusSend * 128 / 1000;
-                    sendLevel += pSynth->chorusSendLevels[channel & 15] * pDLSArt->cc93ToChorusSend / 1000;
-                } else 
-#endif
-                {
-                    sendLevel = pSynth->chorusSendLevels[channel & 15];
-                }
-                if (pSynth->chorusEnabled && sendLevel != 0) {
-                    pVoiceMgr->chorusSendSum[i] += synthBuffer[i] * sendLevel / 128;
-                    chorusProcess = EAS_TRUE;
-                }
-#endif
-            }
-
-            /* voice is finished */
-            if (done == EAS_TRUE)
-            {
-                /* set gain of stolen voice to zero so it will be restarted */
-                if (pSynthVoice->voiceState == eVoiceStateStolen)
-                    pSynthVoice->gain = 0;
-
-                /* or return it to the free voice pool */
-                else
-                    VMFreeVoice(pVoiceMgr, pSynth, &pVoiceMgr->voices[voiceNum]);
-            }
-
-            /* if this voice is scheduled to be muted, set the mute flag */
-            if (pSynthVoice->voiceFlags & VOICE_FLAG_DEFER_MUTE)
-            {
-                pSynthVoice->voiceFlags &= ~(VOICE_FLAG_DEFER_MUTE | VOICE_FLAG_DEFER_MIDI_NOTE_OFF);
-                VMMuteVoice(pVoiceMgr, voiceNum);
-            }
-
-            /* if voice just started, advance state to play */
-            if (pSynthVoice->voiceState == eVoiceStateStart)
-                pSynthVoice->voiceState = eVoiceStatePlay;
+    }
+    split = vm_split_run != NULL && voicesRendered >= SPLIT_MIN;
+    i = 0;
+    for (voiceNum = 0; voiceNum < MAX_SYNTH_VOICES; voiceNum++)
+        if (pVoiceMgr->voices[voiceNum].voiceState != eVoiceStateFree)
+        {
+            EAS_INT s = split ? (i++ & 1) : 0;
+            pVoiceMgr->shareList[s][pVoiceMgr->shareN[s]++] = (EAS_U8) voiceNum;
         }
+
+    if (split)
+    {
+        splitMgr = pVoiceMgr;
+        if (!vm_split_run(VMSecondShare, 0))
+            split = EAS_FALSE;                          /* not taken: both shares here */
+    }
+    VMRenderShare(pVoiceMgr, 0, pMixBuffer, pVoiceMgr->reverbSendSum, pVoiceMgr->chorusSendSum);
+    if (pVoiceMgr->shareN[1])
+    {
+        if (!split || vm_split_wait() != 0)
+        {
+            splitMgr = pVoiceMgr;
+            VMSecondShare(0);
+        }
+        for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+            pMixBuffer[i] += pVoiceMgr->share2Mix[i];
+        if (pVoiceMgr->shareSent[1] & 1)
+            for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+                pVoiceMgr->reverbSendSum[i] += pVoiceMgr->share2Reverb[i];
+        if (pVoiceMgr->shareSent[1] & 2)
+            for (i = 0; i < BUFFER_SIZE_IN_MONO_SAMPLES * NUM_OUTPUT_CHANNELS; i++)
+                pVoiceMgr->chorusSendSum[i] += pVoiceMgr->share2Chorus[i];
+    }
+    else
+        pVoiceMgr->shareSent[1] = 0;
+    reverbProcess = ((pVoiceMgr->shareSent[0] | pVoiceMgr->shareSent[1]) & 1) != 0;
+    chorusProcess = ((pVoiceMgr->shareSent[0] | pVoiceMgr->shareSent[1]) & 2) != 0;
+
+    /* the voices' states: they change what the voices share (counts, lists), so on this core only */
+    for (voiceNum = 0; voiceNum < MAX_SYNTH_VOICES; voiceNum++)
+    {
+        S_SYNTH_VOICE* pSynthVoice = &pVoiceMgr->voices[voiceNum];
+        if (pSynthVoice->voiceState == eVoiceStateFree)
+            continue;
+        pSynth = pVoiceMgr->pSynth[pSynthVoice->channel >> 4];
+
+        /* voice is finished: a stolen one's gain to zero, so it is restarted; else back to the free pool */
+        if (pVoiceMgr->shareDone[voiceNum])
+        {
+            if (pSynthVoice->voiceState == eVoiceStateStolen)
+                pSynthVoice->gain = 0;
+            else
+                VMFreeVoice(pVoiceMgr, pSynth, pSynthVoice);
+        }
+
+        /* if this voice is scheduled to be muted, set the mute flag */
+        if (pSynthVoice->voiceFlags & VOICE_FLAG_DEFER_MUTE)
+        {
+            pSynthVoice->voiceFlags &= ~(VOICE_FLAG_DEFER_MUTE | VOICE_FLAG_DEFER_MIDI_NOTE_OFF);
+            VMMuteVoice(pVoiceMgr, voiceNum);
+        }
+
+        /* if voice just started, advance state to play */
+        if (pSynthVoice->voiceState == eVoiceStateStart)
+            pSynthVoice->voiceState = eVoiceStatePlay;
     }
 
     /* Ctl (from Polly): an effect runs while a voice sends to it and then for its tail (fed silence), so it rings out

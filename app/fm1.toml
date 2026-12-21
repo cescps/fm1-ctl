@@ -3,8 +3,13 @@ name = "CTL"                   # the build's files: ctl.fwsc, ctl-usb.fwsc (--no
 id_prefix = "FM-1_6"           # package identity: dev FM-1_600, releases FM-1_6XXYYZZ
 usb_manufacturer = "CTL-1"
 usb_product = "CTL-1 FM-1"
-ble = true                     # Bluetooth MIDI; --no-ble leaves it out
-ble_central = true             # and CTL-1 connects to Bluetooth MIDI devices (Setup, Bluetooth page)
+cpu2 = true                    # half the synth's voices on the second core
+cpu2_fallback = true           # it fails: one core, no restart
+cpu2_stack = 4096
+font_full = ["T"]              # the footers' face with lower case, so with Latin-1 too
+font_latin1 = true             # Catalan: the faces with lower case have Latin-1 (UTF-8 text)
+ble = false                     # Bluetooth MIDI; --no-ble leaves it out
+ble_central = false             # and CTL-1 connects to Bluetooth MIDI devices (Setup, Bluetooth page)
 words = "words.tsv"
 emu = ["midi"]                 # the emulator's MIDI ports (fm1-base's part, Web MIDI both ways), beside resample
 include = ["dsp", "dsp/eas"]
@@ -19,7 +24,7 @@ o2 = ["dsp/gm.c", "dsp/eas/eas_chorus.c", "dsp/eas/eas_chorusdata.c", "dsp/eas/e
       "dsp/eas/eas_smf.c", "dsp/eas/eas_smfdata.c", "dsp/eas/eas_sndlibmgt.c", "dsp/eas/eas_voicemgt.c",
       "dsp/eas/eas_wtengine.c", "dsp/eas/eas_wtsynth.c", "dsp/eas/wt_200k_G.c"]
 # the site
-tagline = "A MIDI controller for the FM-1"
+tagline = "Un controlador MIDI per a l'FM-1"
 repo = "https://github.com/charlesvestal/fm1-ctl"
 licence = "MPL-2.0"
 credits = "Built on fm1-base and felucca-bsp, from Felucca by Leo Kuroshita (Hügelton Instruments); the sounds are Sonivox EAS."

@@ -45,15 +45,18 @@ if command -v emcc >/dev/null 2>&1; then
 else
     echo "  skip emu (no emcc)"
 fi
+BLE=1; grep -q '^ble = false' app/fm1.toml && BLE=0   # built without Bluetooth: its scenarios don't apply, and
+USB_HOST=$B/host/ctl-usb_host; [ $BLE = 0 ] && USB_HOST=$B/host/ctl_host   # the USB ones run on the main build
 for s in tests/scenarios/*.ctl; do
     n=$(basename "$s" .ctl)
+    if [ $BLE = 0 ] && grep -q '^expect ble\|^ble \|BLE' "$s"; then echo "  skip scenario-$n (Bluetooth)"; continue; fi
     mkdir -p "$B/scenarios/$n"
     run "scenario-$n" $B/host/ctl_host "$s" "$B/scenarios/$n"
 done
 for s in tests/scenarios/usb/*.ctl; do       # the build without Bluetooth: its controls hidden
     n=usb-$(basename "$s" .ctl)
     mkdir -p "$B/scenarios/$n"
-    run "scenario-$n" $B/host/ctl-usb_host "$s" "$B/scenarios/$n"
+    run "scenario-$n" $USB_HOST "$s" "$B/scenarios/$n"
 done
 for s in tests/scenarios/smk37/*.ctl; do
     n=smk37-$(basename "$s" .ctl)

@@ -323,6 +323,17 @@ typedef struct s_voice_mgr_tag
 {
     S_SYNTH                 *pSynth[MAX_VIRTUAL_SYNTHESIZERS];
     EAS_PCM                 voiceBuffer[BUFFER_SIZE_IN_MONO_SAMPLES];
+    /* each core's share of the voices (VMRenderShare); voiceBuffer is the first core's, voiceBuffer2 the second's */
+    EAS_PCM                 voiceBuffer2[BUFFER_SIZE_IN_MONO_SAMPLES];
+    EAS_I32                 shareVoice[2][NUM_OUTPUT_CHANNELS * BUFFER_SIZE_IN_MONO_SAMPLES];
+    EAS_I32                 share2Mix[NUM_OUTPUT_CHANNELS * BUFFER_SIZE_IN_MONO_SAMPLES];
+    EAS_I32                 share2Reverb[NUM_OUTPUT_CHANNELS * BUFFER_SIZE_IN_MONO_SAMPLES];
+    EAS_I32                 share2Chorus[NUM_OUTPUT_CHANNELS * BUFFER_SIZE_IN_MONO_SAMPLES];
+    EAS_U8                  shareList[2][64];
+    EAS_U8                  shareN[2];
+    EAS_U8                  shareSent[2];           /* bit 0 a voice sent to the reverb, 1 to the chorus */
+    EAS_U8                  shareDone[64];
+    EAS_I32                 shareSamples;
 
 #ifdef _FM_SYNTH
     EAS_I32                 operOutputBuffer[BUFFER_SIZE_IN_MONO_SAMPLES];

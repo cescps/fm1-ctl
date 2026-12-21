@@ -5,6 +5,7 @@
  * UI (ui.c) and the GM synth (dsp/gm.c, its own -O2 unit). */
 #include "project.c"
 #include "engine.c"
+#include "song.c"
 #include "ui.c"
 
 /* MIDI out: to the ports, and to the onboard synth (channel messages only: its queue is single-writer, and this
@@ -39,7 +40,11 @@ void app_init(void)
 {
     project_load();                      /* defaults when nothing (or another format) is saved */
     if (!synth_ok)
+    {
         synth_ok = gm_init() == 0;       /* the onboard GM synth, once */
+        if (synth_ok && plat_cpu2_set(1) == 0)
+            gm_cores(plat_cpu2_run, plat_cpu2_wait);   /* half the voices on the second core */
+    }
 }
 void app_render(int32_t *lr, uint32_t n, uint32_t gain_q12)
 {
@@ -55,6 +60,7 @@ void app_tick(void)
 {
     in_tick = 1;
     engine_tick();
+    song_tick();
     in_tick = 0;
 }
 void app_ui_init(void)

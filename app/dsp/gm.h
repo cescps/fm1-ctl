@@ -10,11 +10,15 @@
 #include <stdint.h>
 
 #define GM_NCH 16
-#define GM_VOICES 24                       /* the polyphony (~60% CPU at 22.05 kHz, all of them sounding) */
+#define GM_VOICES 40                       /* the polyphony with two cores */
+#define GM_VOICES_1 24                     /* with one (~60% of its CPU, all of them sounding) */
 #define GM_VOICES_MIN 8
 
 int gm_init(void);                         /* 0 = ready */
 void gm_midi(uint32_t st, uint32_t d1, uint32_t d2);   /* a channel message (2 or 3 bytes) */
+void gm_song_midi(uint32_t st, uint32_t d1, uint32_t d2);   /* the same, on the song's own 16 channels */
+void gm_cores(int (*run)(void (*fn)(uint32_t), uint32_t arg), int (*wait)(void));   /* after gm_init: a second core */
+void gm_poly_full(void);                   /* the next render: the full polyphony again, after gm_overload */
 void gm_panic(void);                       /* all notes off, all channels */
 void gm_render(int32_t *out_lr, uint32_t n, uint32_t gain_q12);   /* the audio ISR: n stereo frames */
 /* the audio ISR, instead of gm_render: silence, without the library (none of its code or samples read

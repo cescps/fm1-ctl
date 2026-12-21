@@ -39,6 +39,10 @@ int app_expect(const char *what, int *got)
 #endif
     if (!strcmp(what, "voices"))         /* the onboard synth's voices sounding */
         g = gm_voices;
+    else if (!strcmp(what, "song"))      /* the built-in song plays */
+        g = song.on;
+    else if (!strcmp(what, "song_s"))    /* how far into it, in seconds */
+        g = (int)(song.ms / 1000u);
     else if (!strcmp(what, "sound"))
         g = proj.sound;
     else if (!strcmp(what, "view"))

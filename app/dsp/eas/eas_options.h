@@ -7,7 +7,7 @@
 #define EAS_WT_SYNTH
 #define NUM_OUTPUT_CHANNELS 2
 #ifndef MAX_SYNTH_VOICES
-#define MAX_SYNTH_VOICES 32
+#define MAX_SYNTH_VOICES 40
 #endif
 #define _FILTER_ENABLED
 #define _REVERB_ENABLED
