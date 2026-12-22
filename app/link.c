@@ -3,7 +3,7 @@
  * SysEx, F0 7D 46 4D cmd args.. F7 ("FM"):
  *   page -> FM-1   1 HELLO         listen (again every ~2 s: a page not heard for 5 s is gone)
  *                  2 SONG n        its title and length
- *                  3 PLAY n        play it from the start
+ *                  3 PLAY n [ms (28)]   play it, from the start or from there (LK_VER 3)
  *                  4 STOP
  *                  6 KEEP n (21 bits), ms (28), title, 0, artist   a song to keep in the flash, n bytes (song.c's data)
  *                  7 DATA seq (14), bytes   its next bytes, 448 at most (all but the last frame), each 7 as 8: their high
@@ -21,7 +21,7 @@
  * Numbers over 7 bits: seven a byte, high first. Text is UTF-8, a byte b over 127 as 1, b & 127. STATE goes out when something in it changes (a song's place twice
  * a second). Nothing is sent while no page listens. */
 enum { LK_HELLO = 1, LK_SONG = 2, LK_PLAY = 3, LK_STOP = 4, LK_STATE = 5, LK_KEEP = 6, LK_DATA = 7, LK_DONE = 8, LK_DROP = 9, LK_ROLL = 10 };
-#define LK_VER 2u
+#define LK_VER 3u
 #define LK_GONE_MS 5000u
 static struct { uint8_t on; uint32_t heard, sent_t, sig; } lk;
 
@@ -230,7 +230,8 @@ int app_sysex(const uint8_t *p, uint32_t n)
         break;
     case LK_PLAY:
         if (n > 4u && p[4] < song_count())
-            song_start(p[4]);
+            song_start(p[4], n >= 9u ? lk_num(p + 5, 4) : 0u);
+        lk.sig = 0;                      /* where it is now, at once */
         break;
     case LK_STOP:
         song_stop();

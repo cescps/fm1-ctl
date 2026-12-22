@@ -407,7 +407,7 @@ static int roll_channel(uint32_t part)   /* -1: all of them */
 }
 /* the built-in songs: the one chosen (kept in the settings), and playing it */
 static uint32_t song_sel(void) { return proj.song < song_count() ? proj.song : 0u; }
-static void song_start(uint32_t n)
+static void song_start(uint32_t n, uint32_t ms)
 {
     ui.song_t = 0;
     if (proj.sound == SOUND_OFF) {
@@ -417,7 +417,7 @@ static void song_start(uint32_t n)
     if (proj.song != n)
         ui.part = 0;
     proj.song = (uint8_t)n;
-    song_play(n);
+    song_play(n, ms);
 }
 /* the MASTER pot's position as a number, 0..100 */
 static uint32_t vol_pct(void) { return ui.vol_raw >= 4000 ? 100u : (uint32_t)(ui.vol_raw + 20) / 40u; }
@@ -1039,7 +1039,7 @@ static void button_down(int b)
                 song_stop();
                 say("CANÇÓ", "ATURADA");
             } else {
-                song_start(song_sel());
+                song_start(song_sel(), 0);
                 if (song.on)
                     say("CANÇÓ", "SONANT");
             }
@@ -2208,9 +2208,9 @@ static void draw_store(void)
     char t[40];
     uint32_t i, n = song_sel(), del = save_held(), s = song.on ? song.ms / 1000u : 0u;
     song_t g;
-    put_s(put_u(t, st_n), st_n == 1u ? " cançó desada" : " cançons desades");
+    put_s(put_u(put_s(put_u(t, st_n), st_n == 1u ? " desada + " : " desades + "), SONGS), " de fàbrica");
     cv_text(6, 5, &FONT_XS, t, K_TEXT);
-    put_u(put_s(put_u(t, store_free(0) * ST_SEC / 1024u), " KB lliures de "), ST_SECS * ST_SEC / 1024u);
+    put_s(put_u(t, store_free(0) * ST_SEC / 1024u), " KB lliures");
     text_r(234, 5, &FONT_XS, t, K_DIM);
     cv_round(6, 21, 228, 11, 3, K_LINE);
     for (i = 0; i < st_n; i++) {
@@ -3221,7 +3221,7 @@ void ui_frame(void)
     dev_scan();
     autosave();
     if (ui.song_t && (int32_t)(plat_ms() - ui.song_t) >= 0)
-        song_start(song_sel());
+        song_start(song_sel(), 0);
     roll_frame();
     draw_header();
     plat_yield();

@@ -104,9 +104,8 @@ static void roll_ahead(void)
                 roll.chans |= (uint16_t)(1u << (st & 15));
         } else {
             inf_byte(&roll_z);
-            if ((st & 0xF0) == 0x90) {
-                roll_note_t *r = &roll_q[roll.n++];
-                d = inf_byte(&roll_z);
+            if ((st & 0xF0) == 0x90 && (d = inf_byte(&roll_z)) >= 0 && roll.t + SONG_DUR[d] >= now) {
+                roll_note_t *r = &roll_q[roll.n++];  /* one over already (a start midway): not kept */
                 r->t = roll.t;
                 r->dur = SONG_DUR[d & 255];
                 r->ch = (uint8_t)(st & 15);
@@ -120,12 +119,15 @@ static void roll_ahead(void)
         roll.t += song_dt(&roll_z);
     }
 }
-static void song_play(uint32_t n)
+static int song_event(uint32_t t, uint32_t from);
+static void song_play(uint32_t n, uint32_t ms)   /* from ms in */
 {
     song_t s;
-    uint32_t f, ch;
+    uint32_t f, ch, t, from = ms / SONG_TICK_MS;
     if (!song_get(n, &s))
         return;
+    if (ms >= s.ms)
+        from = 0;
     song.on = 0;
     roll_start(&s);
     f = plat_lock();
@@ -135,11 +137,22 @@ static void song_play(uint32_t n)
         gm_song_midi(0xB0u | ch, 10, 64);
     }
     song.n = (uint8_t)n;
-    song.ms = 0;
-    inf_open(&song_z, s.z, s.n);
-    song.wait = song_dt(&song_z);
-    song.on = 1;
     gm_poly_full();
+    plat_unlock(f);
+    /* up to there: its programs and levels, and the notes still held. song.on is 0, so song_tick leaves song_z alone */
+    inf_open(&song_z, s.z, s.n);
+    for (t = song_dt(&song_z); t < from; t += song_dt(&song_z)) {
+        int more;
+        f = plat_lock();
+        more = song_event(t, from);
+        plat_unlock(f);
+        if (!more)
+            break;
+    }
+    f = plat_lock();
+    song.ms = from * SONG_TICK_MS;
+    song.wait = t > from ? t - from : 0u;
+    song.on = 1;
     plat_unlock(f);
 }
 static void song_off(uint32_t i)
@@ -147,7 +160,8 @@ static void song_off(uint32_t i)
     gm_song_midi(0x80u | song.held[i].ch, song.held[i].note, 0);
     song.held[i] = song.held[--song.held_n];
 }
-static int song_event(void)              /* 0: the end */
+/* the next event, at tick t, the song being at from (later than t: a note over by then does not sound). 0: the end */
+static int song_event(uint32_t t, uint32_t from)
 {
     int st = inf_byte(&song_z), a, b, d;
     if (st < 0x80 || st == 0xFF || (a = inf_byte(&song_z)) < 0)
@@ -161,11 +175,13 @@ static int song_event(void)              /* 0: the end */
     if ((st & 0xF0) == 0x90) {
         if ((d = inf_byte(&song_z)) < 0)
             return 0;
+        if (t < from && t + SONG_DUR[d] <= from)
+            return 1;
         if (song.held_n == SONG_HELD)
             song_off(0);
         song.held[song.held_n].ch = (uint8_t)(st & 15);
         song.held[song.held_n].note = (uint8_t)a;
-        song.held[song.held_n++].left = SONG_DUR[d];
+        song.held[song.held_n++].left = (uint16_t)(t < from ? t + SONG_DUR[d] - from + 1u : SONG_DUR[d]);
     }
     gm_song_midi((uint32_t)st, (uint32_t)a, (uint32_t)b);
     return 1;
@@ -183,7 +199,7 @@ static void song_tick(void)
         else
             i++;
     while (song.wait == 0) {
-        if (!song_event()) {
+        if (!song_event(0, 0)) {
             song_silence();
             song.on = 0;
             song.ms = 0;
