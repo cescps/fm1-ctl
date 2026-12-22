@@ -23,6 +23,8 @@ static int ready;
 static int skipped;                               /* gm_skip ran: every note off at the next render */
 static int poly = GM_VOICES_1, poly_max = GM_VOICES_1;   /* the polyphony now: gm_overload lowers it */
 static volatile uint8_t poly_reset;
+static uint32_t poly_calm;                        /* blocks since gm_overload last took voices */
+#define CALM_BLOCKS 860u                          /* 5 s without: 4 of them back */
 
 /* the queue: 3-byte messages, the main loop writes, the render reads */
 #define QN 256u
@@ -136,6 +138,11 @@ void gm_render(int32_t *out, uint32_t n, uint32_t gain_q12)
         poly = poly_max;
         EAS_SetSynthPolyphony(eas, 0, poly);
     }
+    if (poly < poly_max && ++poly_calm >= CALM_BLOCKS) {
+        poly_calm = 0;
+        poly += 4;
+        EAS_SetSynthPolyphony(eas, 0, poly);
+    }
     drain();
     while (n >= 2) {
         uint32_t k = n / 2 > EAS_FRAMES ? EAS_FRAMES : n / 2, i;
@@ -163,6 +170,7 @@ void gm_render(int32_t *out, uint32_t n, uint32_t gain_q12)
 
 void gm_overload(void)
 {
+    poly_calm = 0;
     if (ready && poly > GM_VOICES_MIN) {
         poly -= 4;
         EAS_SetSynthPolyphony(eas, 0, poly);      /* the oldest voices are stolen */

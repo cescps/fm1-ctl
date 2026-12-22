@@ -7,6 +7,7 @@
 #include "engine.c"
 #include "song.c"
 #include "ui.c"
+#include "link.c"
 
 /* MIDI out: to the ports, and to the onboard synth (channel messages only: its queue is single-writer, and this
  * runs under the lock or in the tick; with Sound off no notes, but programs and controllers still set) */
@@ -38,7 +39,9 @@ void ctl_send(uint32_t pkt, uint32_t to)
 static uint8_t synth_ok;
 void app_init(void)
 {
+    store_scan();                        /* the songs kept from the web page */
     project_load();                      /* defaults when nothing (or another format) is saved */
+    plat_usb_audio_full(1);              /* a computer records it at full level, wherever MASTER is */
     if (!synth_ok)
     {
         synth_ok = gm_init() == 0;       /* the onboard GM synth, once */
@@ -71,7 +74,11 @@ void app_ui_init(void)
         ui_say("BLUETOOTH OFF", "AFTER A CRASH");   /* not twice in a row: SAVE on Setup's Bluetooth page starts it */
     booted = 1;
 }
-void app_frame(void) { ui_frame(); }
+void app_frame(void)
+{
+    ui_frame();
+    link_tick();
+}
 void app_input_only(void) { ui_input_only(); }
 void app_say(const char *a, const char *b) { ui_say(a, b); }
 void app_splash(void)                    /* ui.c's paper and ink */

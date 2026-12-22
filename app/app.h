@@ -65,7 +65,8 @@ typedef struct {
     int8_t vel_curve;                    /* -5..+5: the velocity curve, 0 as measured (+ harder to reach 127) */
     int8_t at_sens;                      /* -5..+5: how far a lean goes for full aftertouch, 0 as measured */
     uint8_t ble_off;                     /* Bluetooth switched off (Setup, Bluetooth page); 0, the default: on */
-    uint8_t rsv[9];                      /* room to grow */
+    uint8_t song;                        /* the built-in song chosen on the Sound page, 0.. (0 in older projects) */
+    uint8_t rsv[8];                      /* room to grow */
 #if PLAT_SMK37
     struct {
         uint32_t magic;
@@ -114,6 +115,8 @@ void app_say(const char *a, const char *b);
 #define APP_GAIN(m) (proj.master_cc ? 4096u : (m) * (m) >> 12)   /* MASTER sends a controller: full; else the volume */
 #endif
 #define APP_BLE_AT_BOOT (!proj.ble_off)  /* Bluetooth at power-on: as the player left it */
+#define APP_SYSEX                        /* the web page's link: MASTER's position, the songs (link.c) */
+int app_sysex(const uint8_t *p, uint32_t n);
 #define APP_TICK                         /* the clock, arpeggiator and sequencer (engine_tick) */
 void app_tick(void);
 #define APP_QUIET                        /* the radio's first second: the synth keeps time, silent (gm_skip) */

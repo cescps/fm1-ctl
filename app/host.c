@@ -43,6 +43,16 @@ int app_expect(const char *what, int *got)
         g = song.on;
     else if (!strcmp(what, "song_s"))    /* how far into it, in seconds */
         g = (int)(song.ms / 1000u);
+    else if (!strcmp(what, "song_n"))    /* the one chosen */
+        g = (int)song_sel();
+    else if (!strcmp(what, "song_ok"))   /* its data checked so far */
+        g = !song_z.bad;
+    else if (!strcmp(what, "kept"))      /* the songs kept in the flash */
+        g = (int)st_n;
+    else if (!strcmp(what, "store_pg"))  /* Sound: 1 = Storage */
+        g = ui.store_pg;
+    else if (!strcmp(what, "vol"))       /* MASTER as the screen shows it, 0..100 */
+        g = vol_pct();
     else if (!strcmp(what, "sound"))
         g = proj.sound;
     else if (!strcmp(what, "view"))

@@ -9,7 +9,10 @@
  *   PRESETS program change  (the tempo: Setup, KNOB 1)
  *   FX            the next knob bank (A..D); held on Play, KNOB 1-4 set the bank's controller numbers
  *   ARP           the Arp page (KNOB 1 there turns it on: Off / On / Latch)
- *   PLAY          start / stop (the sequencer, MIDI start / stop)    REC  panic (all notes off)
+ *   EDIT again    on Sound: Storage, the songs kept in the flash (SELECT one, PLAY it, SAVE held deletes it)
+ *   PLAY          start / stop (the sequencer, MIDI start / stop; on Sound, the song SELECT chose)
+ *   REC           panic (all notes off)
+ *   MASTER        the volume, 0..100 on the top bar (the pot has no marks)
  *   ENV           sustain while held; a double tap locks it on (a press unlocks)    OCT- / OCT+  the octave (-3..+3)
  *   LFO           the mod wheel (CC 1): up over a sixteenth while held, back down after
  *   pages         one button each: HOME Play, SEL Keys, ARP Arp, SEQ Sequencer, EDIT Sound, GLO Setup
@@ -83,6 +86,7 @@ enum { KM_NONE, KM_NOTES, KM_ARP };    /* what a held key did: sent notes, gave 
 static struct {
     uint8_t view;
     uint8_t setup_pg;                  /* Setup's pages (SELECT): 0 the settings, 1 Touch, 2 Bluetooth */
+    uint8_t store_pg;                  /* Sound's second page (EDIT again): the kept songs, and room for more */
     uint8_t last_vel;                  /* the last note's velocity from the keys (Touch shows it) */
     uint8_t track;                     /* the sequencer track the Sequencer page edits */
     uint32_t btn, keys;
@@ -102,6 +106,9 @@ static struct {
     uint32_t act_t;
     int32_t master_raw;                /* the MASTER pot, smoothed, and the value last sent */
     int16_t master_sent;
+    int32_t vol_raw, vol_at;           /* the MASTER pot as shown; where its last turn was seen */
+    uint32_t vol_until;                /* it turned: the top bar shows it, large */
+    uint32_t song_t;                   /* a song chosen while one plays: started when the choice settles; 0 none */
     char last[24];                     /* the last message played here, in words */
     char msg[2][24];
     uint32_t msg_until;
@@ -134,6 +141,7 @@ enum { SE_NONE, SE_STEP, SE_STEP_OUT, SE_MUTE, SE_PANIC };
 static struct {
     uint32_t ctx;                      /* the page, hashed: a change is said */
     int16_t val[4];                    /* the four knobs' values */
+    int16_t vol;                       /* MASTER's */
     uint8_t chan, program, playing, sus_lock, ble, started;
     uint32_t touch_until;              /* a knob turned (even when its value could not change) */
     uint8_t ev, ev_arg, ev_on;         /* the last key event: SE_* */
@@ -151,7 +159,8 @@ static const char *msg_en(const char *s)
 {
     static const char *const M[][2] = {{"TECLA MÉS GREU", "LOWEST KEY"}, {"BANC DE POMS", "KNOB BANK"}, {"FIXAT", "LOCKED"},
         {"BANC DE FADERS", "FADER BANK"}, {"EL SO ÉS APAGAT", "SOUND IS OFF"}, {"SONANT", "PLAYING"}, {"CANÇÓ", "SONG"},
-        {"ATURADA", "STOPPED"}, {"DESAT", "SAVED"}, {"ERROR DE FLASH", "FLASH ERROR"}, {"NO DESAT", "NOT SAVED"}};
+        {"ATURADA", "STOPPED"}, {"DESADA", "KEPT"}, {"CAP CANÇÓ", "NO SONG"}, {"ESBORRADA", "DELETED"}, {"NO ESBORRADA", "NOT DELETED"},
+        {"MANTÉN SAVE", "HOLD SAVE"}, {"PER ESBORRAR", "TO DELETE"}, {"DESAT", "SAVED"}, {"ERROR DE FLASH", "FLASH ERROR"}, {"NO DESAT", "NOT SAVED"}};
     uint32_t i, k;
     for (i = 0; s && i < sizeof M / sizeof M[0]; i++) {
         for (k = 0; s[k] && s[k] == M[i][0][k]; k++)
@@ -376,6 +385,21 @@ static void smk_pads_off(void)
 }
 #endif
 
+/* the built-in songs: the one chosen (kept in the settings), and playing it */
+static uint32_t song_sel(void) { return proj.song < song_count() ? proj.song : 0u; }
+static void song_start(uint32_t n)
+{
+    ui.song_t = 0;
+    if (proj.sound == SOUND_OFF) {
+        say("EL SO ÉS APAGAT", 0);
+        return;
+    }
+    proj.song = (uint8_t)n;
+    song_play(n);
+}
+/* the MASTER pot's position as a number, 0..100 */
+static uint32_t vol_pct(void) { return ui.vol_raw >= 4000 ? 100u : (uint32_t)(ui.vol_raw + 20) / 40u; }
+
 static void panic(void)
 {
     all_keys_up();
@@ -383,8 +407,9 @@ static void panic(void)
     smk_pads_off();
 #endif
     engine_panic();
+    ui.song_t = 0;
     if (song.on)
-        song_set(0);
+        song_stop();
     play(0xB0u, 64, 0);
     play(0xB0u, 123, 0);                 /* all notes off */
     if (proj.seq_ch != proj.chan)
@@ -553,7 +578,7 @@ static uint32_t edge_vel(uint32_t k)
 /* what a knob edits: one of these */
 enum { K_VAL0, K_VAL1, K_VAL2, K_VAL3, K_CC0, K_CC1, K_CC2, K_CC3, K_ROOT, K_SCALE, K_VEL, K_HUMAN,
        K_AMODE, K_ARATE, K_AOCT, K_ARP, K_STEPS, K_HITS, K_ROT, K_NOTE, K_CLOCK, K_SEQCH, K_MASTER, K_GLOW,
-       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT,
+       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT, K_SONG,
        K_EXTRA_VAL0, K_EXTRA_VAL1, K_EXTRA_VAL2, K_EXTRA_VAL3,
        K_EXTRA_CC0, K_EXTRA_CC1, K_EXTRA_CC2, K_EXTRA_CC3, K_NONE };
 static const uint8_t VIEW_KNOB[NVIEWS][4] = {
@@ -561,7 +586,7 @@ static const uint8_t VIEW_KNOB[NVIEWS][4] = {
     {K_ROOT, K_SCALE, K_VEL, K_HUMAN},
     {K_ARP, K_AMODE, K_ARATE, K_AOCT},
     {K_STEPS, K_HITS, K_ROT, K_NOTE},
-    {K_SOUND, K_SNDIN, PLAT_SMK37 ? K_NONE : K_MASTER, K_NONE},
+    {K_SOUND, K_SNDIN, PLAT_SMK37 ? K_NONE : K_MASTER, K_SONG},
     {K_TEMPO, K_CLOCK, K_SEQCH, K_GLOW},
 };
 static const uint8_t TOUCH_KNOB[4] = {K_TOUCH, PLAT_SMK37 ? K_NONE : K_CURVE,
@@ -593,6 +618,7 @@ static int fx_cc(void)
 {
     return ui.view == V_PLAY && (ui.btn >> B_FX & 1u) && (ui.fx_used || plat_ms() - ui.fx_t >= FX_HOLD_MS);
 }
+static int on_store(void) { return ui.view == V_SOUND && ui.store_pg; }
 static int view_knob(int i)
 {
 #if PLAT_SMK37
@@ -605,6 +631,8 @@ static int view_knob(int i)
         return i == 0 && (proj.ble_off || plat_ble_state() != BLE_READY) ? K_NONE : BT_KNOB[i];
     if (ui.view == V_SETUP && ui.setup_pg)
         return TOUCH_KNOB[i];
+    if (on_store())
+        return i == 3 && st_n ? K_SONG : i == 2 ? VIEW_KNOB[V_SOUND][2] : K_NONE;
     return VIEW_KNOB[ui.view][i];
 }
 
@@ -649,6 +677,7 @@ static int knob_get(int k)
     case K_ATS: return proj.at_sens;
     case K_DEV: return btdev_pick();
     case K_BT: return !proj.ble_off;
+    case K_SONG: return (int)song_sel();
     default: return 0;
     }
 }
@@ -679,6 +708,7 @@ static void knob_range(int k, int *lo, int *hi)
     case K_CLOCK: *hi = NCLK - 1; break;
     case K_SEQCH: *hi = 15; break;
     case K_GLOW: *hi = 2; break;
+    case K_SONG: *lo = on_store() && st_n ? (int)SONGS : 0; *hi = (int)song_count() - 1; break;
     case K_NOTE: case K_VAL0: case K_VAL1: case K_VAL2: case K_VAL3: *hi = 127; break;
     default: *hi = 119; break;           /* controller numbers, MASTER */
     }
@@ -688,11 +718,11 @@ static void knob_name(int k, char *b)
     static const char *const N_EN[] = {"Root", "Scale", "Velocity", "Humanize", "Mode", "Rate", "Octaves", "Arp",
                                     "Steps", "Hits", "Rotate", "Note", "Clock", "Seq ch", "MASTER", "Glow",
                                     "Tempo", "Sound", "MIDI in", "Velocity", "Curve", "Aftertouch", "AT sens", "Device",
-                                    "Bluetooth"};
+                                    "Bluetooth", "Song"};
     static const char *const N[] = {"Tònica", "Escala", "Velocitat", "Humanitza", "Mode", "Ritme", "Octaves", "Arp",
                                     "Passos", "Cops", "Gira", "Nota", "Rellotge", "Canal seq", "MASTER", "Llum",
                                     "Tempo", "So", "MIDI in", "Velocitat", "Corba", "Aftertouch", "Sens. AT", "Aparell",
-                                    "Bluetooth"};
+                                    "Bluetooth", "Cançó"};
     if (k <= K_VAL3)
         put_u(put_s(b, "CC "), proj.cc[proj.bank][k - K_VAL0]);
     else if (k <= K_CC3)
@@ -711,6 +741,7 @@ static void knob_name(int k, char *b)
 static void knob_text(int k, char *b)
 {
     int v = knob_get(k);
+    uint32_t lo;
     switch (k) {
     case K_ROOT: put_s(b, NOTE_NAME[v]); break;
     case K_SCALE: put_s(b, (sp_en ? SCALE_NAME_EN : SCALE_NAME)[v]); break;
@@ -724,7 +755,11 @@ static void knob_text(int k, char *b)
         if (v)
             put_u(put_s(b, "CC "), (uint32_t)v);
         else
-            put_s(b, TR("Volum", "Volume"));
+            put_u(b, vol_pct());
+        break;
+    case K_SONG:
+        lo = on_store() ? SONGS : 0u;
+        put_u(put_s(put_u(b, (uint32_t)v + 1u - lo), TR("/", " of ")), song_count() - lo);
         break;
     case K_GLOW: put_s(b, (sp_en ? GLOW_NAME_EN : GLOW_NAME)[v]); break;
     case K_SOUND: put_s(b, v ? TR("Sí", "On") : TR("No", "Off")); break;
@@ -836,6 +871,11 @@ static void knob_set(int k, int v)
         case K_ATM: at_off(); proj.at_mode = (uint8_t)v; touch_apply(); break;
         case K_CURVE: proj.vel_curve = (int8_t)v; touch_apply(); break;
         case K_ATS: proj.at_sens = (int8_t)v; break;
+        case K_SONG:                             /* the one playing changes once the choice settles */
+            proj.song = (uint8_t)v;
+            if (song.on)
+                ui.song_t = plat_ms() + 400u;
+            break;
         case K_DEV: btdev_choose(v); return;      /* (a choice, not a setting) */
         case K_BT:
             proj.ble_off = (uint8_t)!v;
@@ -898,6 +938,31 @@ static void bank_to(int b)                     /* the knob bank, with a word on 
     mark_dirty();
 }
 
+/* a kept song goes: nothing plays while the flash is written, and the song chosen stays the same one */
+static int song_drop(uint32_t n)
+{
+    int rc;
+    if (n < SONGS)
+        return ST_E_BAD;
+    if (song.on)
+        song_stop();
+    ui.song_t = 0;
+    rc = store_drop(n - SONGS);
+    if (!rc && proj.song > n)
+        proj.song--;
+    if (!rc && proj.song >= song_count())
+        proj.song = (uint8_t)(song_count() - 1u);
+    if (!rc)
+        mark_dirty();
+    return rc;
+}
+static void store_page(int on)                 /* Storage chooses among the kept songs only */
+{
+    ui.store_pg = (uint8_t)on;
+    ui.touched = -1;
+    if (on && st_n && song_sel() < SONGS && !song.on)
+        proj.song = SONGS;
+}
 static void button_down(int b)
 {
     switch (b) {
@@ -928,14 +993,23 @@ static void button_down(int b)
     }
 #endif
     case B_PLAY:
-        if (song.on || (ui.view == V_SOUND && !ui.playing)) {   /* the Sound page: the built-in song */
-            int on = !song.on && proj.sound != SOUND_OFF;
-            if (!song.on && !on) {
-                say("EL SO ÉS APAGAT", 0);
+        if (on_store() && !song.on && song_sel() < SONGS) {   /* Storage: a kept song, if any */
+            if (!st_n) {
+                say("CAP CANÇÓ", "DESADA");
                 break;
             }
-            song_set(on);
-            say(on ? "CANÇÓ" : "CANÇÓ", on ? "SONANT" : "ATURADA");
+            proj.song = SONGS;
+        }
+        if (song.on || (ui.view == V_SOUND && !ui.playing)) {   /* the Sound page: the built-in song */
+            ui.song_t = 0;
+            if (song.on) {
+                song_stop();
+                say("CANÇÓ", "ATURADA");
+            } else {
+                song_start(song_sel());
+                if (song.on)
+                    say("CANÇÓ", "SONANT");
+            }
             break;
         }
         ui.playing = (uint8_t)!ui.playing;
@@ -981,7 +1055,12 @@ static void button_up(int b)
     case B_SEL: set_view(V_SCALE); break;
     case B_SEQ: set_view(V_SEQ); break;
     case B_ARP: set_view(V_ARP); break;
-    case B_EDIT: set_view(V_SOUND); break;
+    case B_EDIT: {
+        int again = ui.view == V_SOUND && !ui.store_pg;
+        set_view(V_SOUND);
+        store_page(again);
+        break;
+    }
     case B_GLO:
 #if PLAT_SMK37
         if (smk.globe_used) {
@@ -992,7 +1071,11 @@ static void button_up(int b)
         set_view(V_SETUP); break;
     case B_SAVE:
         if (ui.save_long)
-            break;                       /* held: started Bluetooth, no save */
+            break;                       /* held: started Bluetooth, or a song deleted: no save */
+        if (on_store() && st_n) {        /* held, it deletes: a tap says so */
+            say("MANTÉN SAVE", "PER ESBORRAR");
+            break;
+        }
         if (ui.view == V_SETUP && ui.setup_pg == 2 && bt_stopped()) {   /* stopped after a crash: start it */
             plat_ble_start();
             say("BLUETOOTH", "STARTING");
@@ -1042,6 +1125,18 @@ static void master_pot(void)
 {
     int32_t raw = (int32_t)plat_master(), v;
     ui.master_raw += (raw - ui.master_raw) / 4;
+    v = ui.master_raw < 40 ? 0 : ui.master_raw > 3960 ? 4000 : ui.master_raw;
+    if (plat_ms() < 1500u) {             /* the first readings settle: not a turn */
+        ui.vol_raw = ui.vol_at = v;
+    } else {
+        int32_t d = v - ui.vol_at, e = v - ui.vol_raw;
+        if (d > 28 || d < -28 || (d && (v == 0 || v == 4000))) {   /* past its noise: a turn */
+            ui.vol_at = v;
+            ui.vol_until = plat_ms() + 1200u;
+        }
+        if (plat_ms() < ui.vol_until && (e > 8 || e < -8 || v == 0 || v == 4000))
+            ui.vol_raw = v;              /* followed closely while it turns, then still */
+    }
     if (!proj.master_cc)                 /* 0: the synth's volume (main_fm1.c) */
         return;
     v = ui.master_raw * 127 / 4000;
@@ -1266,7 +1361,21 @@ static void input(void)
         } else if (ui.view == V_SETUP && ui.setup_pg + d >= 0 && ui.setup_pg + d < SETUP_PAGES) {
             ui.setup_pg = (uint8_t)(ui.setup_pg + d);
             ui.touched = -1;
+        } else if (ui.view == V_SOUND && (!ui.store_pg || st_n)) {   /* the song */
+            knob_set(K_SONG, knob_get(K_SONG) + d);
+            ui.touched = 3;
+            ui.touch_until = plat_ms() + 1200u;
+            ui.act_t = plat_ms();
         }
+    }
+    if (on_store() && st_n && song_sel() >= SONGS && (btn >> B_SAVE & 1u) && !ui.save_long &&
+        plat_ms() - ui.save_t >= SAVE_HOLD_MS) {  /* SAVE held on Storage: the song goes */
+        ui.save_long = 1;
+        if (song_drop(song_sel()) == ST_OK)
+            say("CANÇÓ", "ESBORRADA");
+        else
+            warn("NO ESBORRADA", "ERROR DE FLASH");
+        store_page(1);
     }
     if (FM1B_BLE && ui.view == V_SETUP && (btn >> B_SAVE & 1u) && !ui.save_long &&
         plat_ms() - ui.save_t >= SAVE_HOLD_MS) {  /* SAVE held on Setup: Bluetooth, off after a crash, by hand */
@@ -1489,17 +1598,31 @@ static int32_t tag(int32_t x, int32_t y, const char *s, uint16_t bg, uint16_t fg
 
 static int lit(int p, int out) { return plat_midi_ago(p, out) < FLASH_MS; }
 
-/* the top bar (X0X's): the page's name, on Play the knob bank in a chip; the channel in the middle;
- * Bluetooth, the tempo and the play triangle on the right, a dot while unsaved. A message takes the bar. */
+static void speaker_icon(int32_t x, int32_t y, uint32_t waves, uint16_t c)   /* 7 x 9, and up to two waves to its right */
+{
+    int32_t j;
+    cv_rect(x, y + 3, 3, 3, c);
+    for (j = 0; j < 4; j++)
+        cv_rect(x + 3 + j, y + 3 - j, 1, 3 + 2 * j, c);
+    if (waves)
+        cv_rect(x + 8, y + 3, 1, 3, c);
+    if (waves > 1)
+        cv_rect(x + 10, y + 1, 1, 7, c);
+}
+
+/* the top bar (X0X's): the page's name, on Play the knob bank in a chip; the channel in the middle, then the volume;
+ * Bluetooth, the tempo and the play triangle on the right, a dot while unsaved. A message takes the bar, and MASTER as
+ * it turns: the bar fills with it. */
 static void draw_header(void)
 {
     char t[24];
-    int msg = plat_ms() < ui.msg_until, bs = plat_ble_state(), bc = plat_ble_linked(), beat = eng_beat_on();
+    int vol = !PLAT_SMK37 && plat_ms() < ui.vol_until, msg = !vol && plat_ms() < ui.msg_until, bs = plat_ble_state(), bc = plat_ble_linked(), beat = eng_beat_on();
     int32_t x;
     uint32_t h = hash(hash(hash(2166136261u, ui.view), (uint32_t)msg | ui.dirty << 1 | (uint32_t)bs << 2 |
                                                            (uint32_t)bc << 4 | ui.playing << 5 | proj.arp_on << 6 |
-                                                           (uint32_t)beat << 7 | proj.bank << 8),
+                                                           (uint32_t)beat << 7 | proj.bank << 8 | (uint32_t)on_store() << 12),
                       proj.chan | (uint32_t)proj.tempo << 8 | (uint32_t)proj.clock << 16);
+    h = hash(h, PLAT_SMK37 ? 0u : vol_pct() | (uint32_t)vol << 7 | (uint32_t)proj.master_cc << 8);
     if (msg)
         h = hash(hash_s(hash_s(h, ui.msg[0]), ui.msg[1]), ui.msg_until);
     if (bs == BLE_STARTING)
@@ -1509,6 +1632,19 @@ static void draw_header(void)
     ui.sig[0] = h;
     cv_begin(240, HDR_H, K_BG);
     cv_rect(0, HDR_H - 1, 240, 1, K_LINE);
+    if (vol) {
+        int32_t w = (int32_t)vol_pct() * 240 / 100;
+        cv_round(0, 0, 240, HDR_H - 1, 4, K_PANEL);
+        if (w >= 8)
+            cv_round(0, 0, w, HDR_H - 1, 4, K_COOL);
+        if (proj.master_cc)
+            put_u(put_s(put_u(put_s(t, "CC "), proj.master_cc), "   "), (uint32_t)(ui.master_sent < 0 ? 0 : ui.master_sent));
+        else
+            put_u(put_s(t, "VOLUM   "), vol_pct());
+        text_c(120, vc(&FONT_B, 0, HDR_H - 1), &FONT_B, t, K_TEXT);
+        cv_blit(0, 0);
+        return;
+    }
     if (msg) {                                   /* what a button just did: the whole bar */
         int32_t w = text_w(&FONT_B, ui.msg[0]) + 8 + text_w(&FONT_B, ui.msg[1]);
         cv_round(0, 0, 240, HDR_H - 1, 4, K_HOT);
@@ -1517,7 +1653,7 @@ static void draw_header(void)
         cv_blit(0, 0);
         return;
     }
-    x = cv_text(4, vc(&FONT_B, 1, 17), &FONT_B, (sp_en ? VIEW_NAME_EN : VIEW_NAME)[ui.view], K_TEXT) + 6;
+    x = cv_text(4, vc(&FONT_B, 1, 17), &FONT_B, on_store() ? TR("Espai", "Storage") : (sp_en ? VIEW_NAME_EN : VIEW_NAME)[ui.view], K_TEXT) + 6;
     if (ui.view == V_PLAY) {                     /* the knob bank, in a chip */
         char b[2] = {(char)('A' + proj.bank), 0};
         int32_t w = text_w(&FONT_B, b) + 10;
@@ -1525,7 +1661,12 @@ static void draw_header(void)
         cv_text(x + 5, vc(&FONT_B, 1, 17), &FONT_B, b, K_TEXT);
     }
     put_u(put_s(t, "CAN "), proj.chan + 1u);
-    text_c(132, vc(&FONT_B, 1, 17), &FONT_B, t, K_TEXT);
+    text_c(PLAT_SMK37 ? 132 : 112, vc(&FONT_B, 1, 17), &FONT_B, t, K_TEXT);
+    if (!PLAT_SMK37) {
+        speaker_icon(142, 5, vol_pct() > 60u ? 2 : vol_pct() > 0u, K_DIM);
+        put_u(t, vol_pct());
+        cv_text(156, vc(&FONT_S, 1, 17), &FONT_S, t, K_TEXT);
+    }
     if (proj.clock == CLK_EXT)
         put_s(t, "EXT");
     else
@@ -1847,10 +1988,15 @@ static void draw_setup(void)                     /* the settings below; what the
     cv_text(10, 88, &FONT_XS, "REC en engegar: mode d'actualització.", K_DIM);
 }
 
-static void draw_sound(void)                     /* the onboard GM synth: what it plays, and its load */
+static char *put_time(char *b, uint32_t s) { return put_u(put_s(put_u(b, s / 60u), s % 60u < 10u ? ":0" : ":"), s % 60u); }
+
+static void draw_sound(void)                     /* the onboard GM synth: what it plays, and the songs */
 {
     char t[40];
-    uint32_t p = gm_program[proj.chan];
+    uint32_t p = gm_program[proj.chan], n = song_sel(), s = song.on ? song.ms / 1000u : 0u, all;
+    song_t g;
+    song_get(n, &g);
+    all = g.ms / 1000u;
     if (proj.sound == SOUND_OFF) {
         cv_text(12, 2, &FONT_B, "No", K_TEXT);
         cv_text(12, 24, &FONT_XS, "El POM 1 engega els sons GM interns.", K_DIM);
@@ -1861,21 +2007,75 @@ static void draw_sound(void)                     /* the onboard GM synth: what i
         put_s(t, "Bateria GM, canal 10");
     else
         put_u(put_s(t, "Programa GM "), p + 1u);
-    cv_text(12, 22, &FONT_XS, t, K_DIM);
-    cv_text(12, 46, &FONT_XS, proj.in_mute ? "Toca les tecles (no el MIDI in)" : "Toca les tecles i el MIDI in", K_DIM);
-    cv_text(12, 64, &FONT_XS, PLAT_SMK37 ? "PATCH, i < > tria el so." : "PRESETS tria el so.", K_DIM);
-    put_s(put_u(put_s(put_u(put_s(t, "Veus "), gm_voices), "    CPU "), plat_cpu_pct()), plat_cpu2_on() ? "%   2 nuclis" : "%   1 nucli");
-    cv_text(12, 100, &FONT_XS, t, K_DIM);
-    play_icon(12, 82, song.on ? K_HOT : K_DIM);
-    {
-        char *b = put_s(t, SONG_TITLE);
-        if (song.on) {
-            uint32_t s = song.ms / 1000u;
-            b = put_u(put_s(b, "  "), s / 60u);
-            put_u(put_s(b, s % 60u < 10u ? ":0" : ":"), s % 60u);
-        }
-        cv_text(28, 82, &FONT_XS, t, song.on ? K_TEXT : K_DIM);
+    cv_text(12, 21, &FONT_XS, t, K_DIM);
+    put_s(put_u(put_s(put_u(put_s(t, "Veus "), gm_voices), "   CPU "), plat_cpu_pct()), "%");
+    text_r(228, 21, &FONT_XS, t, K_DIM);
+    /* the song: its title and artist, how far it is; PLAY starts it */
+    cv_round(6, 42, 228, 74, 6, K_PANEL);
+    if (song.on)
+        cv_round(16, 54, 10, 10, 2, K_HOT);
+    else
+        play_icon(17, 53, K_HOT);
+    cv_text(36, 48, &FONT_B, g.title, K_TEXT);
+    cv_text(36, 67, &FONT_XS, g.artist, K_DIM);
+    cv_round(16, 90, 208, 4, 2, K_LINE);
+    if (all && s * 208u / all >= 4u)
+        cv_round(16, 90, (int32_t)((s > all ? all : s) * 208u / all), 4, 2, K_HOT);
+    put_time(t, s);
+    cv_text(16, 97, &FONT_XS, t, song.on ? K_TEXT : K_DIM);
+    put_time(t, all);
+    text_r(224, 97, &FONT_XS, t, K_DIM);
+}
+
+/* Storage: the flash for songs as a bar, a piece per kept song (the chosen one bright), and that song */
+static uint32_t save_held(void)          /* SAVE held here: how far to deleting, 0..208 */
+{
+    uint32_t t = plat_ms() - ui.save_t;
+    if (!on_store() || !st_n || ui.save_long || !(ui.btn >> B_SAVE & 1u) || t < 150u)
+        return 0;
+    return t >= SAVE_HOLD_MS ? 208u : t * 208u / SAVE_HOLD_MS;
+}
+static void draw_store(void)
+{
+    char t[40];
+    uint32_t i, n = song_sel(), del = save_held(), s = song.on ? song.ms / 1000u : 0u;
+    song_t g;
+    put_s(put_u(t, st_n), st_n == 1u ? " cançó desada" : " cançons desades");
+    cv_text(6, 5, &FONT_XS, t, K_TEXT);
+    put_u(put_s(put_u(t, store_free(0) * ST_SEC / 1024u), " KB lliures de "), ST_SECS * ST_SEC / 1024u);
+    text_r(234, 5, &FONT_XS, t, K_DIM);
+    cv_round(6, 21, 228, 11, 3, K_LINE);
+    for (i = 0; i < st_n; i++) {
+        uint32_t k;
+        int32_t a, b;
+        song_get(SONGS + i, &g);
+        k = st_secs(g.n);
+        a = 6 + (int32_t)(st_at[i] * 228u / ST_SECS);
+        b = 6 + (int32_t)((st_at[i] + k) * 228u / ST_SECS) - 1;
+        cv_rect(a, 21, b - a < 2 ? 2 : b - a, 11, SONGS + i == n ? K_HOT : K_COOL);
     }
+    cv_round(6, 42, 228, 74, 6, K_PANEL);
+    if (n < SONGS) {
+        cv_text(16, 54, &FONT_B, st_n ? "Tria'n una amb SELECT" : "Encara no n'hi ha cap", K_TEXT);
+        cv_text(16, 76, &FONT_XS, "Desa-n'hi des de la web fm.f.cat", K_DIM);
+        return;
+    }
+    song_get(n, &g);
+    if (song.on)
+        cv_round(16, 54, 10, 10, 2, K_HOT);
+    else
+        play_icon(17, 53, K_HOT);
+    cv_text(36, 48, &FONT_B, g.title, K_TEXT);
+    cv_text(36, 67, &FONT_XS, g.artist, K_DIM);
+    cv_round(16, 90, 208, 4, 2, K_LINE);
+    if (del >= 4u)
+        cv_round(16, 90, (int32_t)del, 4, 2, K_HOT);
+    else if (g.ms >= 1000u && s * 208u / (g.ms / 1000u) >= 4u)
+        cv_round(16, 90, (int32_t)((s > g.ms / 1000u ? g.ms / 1000u : s) * 208u / (g.ms / 1000u)), 4, 2, K_HOT);
+    put_s(put_u(t, st_secs(g.n) * ST_SEC / 1024u), " KB");
+    cv_text(16, 97, &FONT_XS, del ? "Mantén per esborrar..." : t, del ? K_HOT : K_TEXT);
+    put_time(t, g.ms / 1000u);
+    text_r(224, 97, &FONT_XS, t, K_DIM);
 }
 
 static void draw_main(void)
@@ -1902,8 +2102,10 @@ static void draw_main(void)
                                  (uint32_t)proj.trk[i].note << 22),
                      (uint32_t)eng_track_pos(i));
     if (ui.view == V_SOUND)
-        h = hash(hash(hash(h, song.on ? 1u + song.ms / 1000u : 0u), gm_voices | proj.sound << 8 | proj.in_mute << 12 | (uint32_t)gm_program[proj.chan] << 16),
+        h = hash(hash(hash(h, (song.on ? 1u + song.ms / 1000u : 0u) | song_sel() << 16 | st_gen << 24), gm_voices | proj.sound << 8 | proj.in_mute << 12 | (uint32_t)gm_program[proj.chan] << 16),
                  plat_cpu_pct());
+    if (on_store())
+        h = hash(h, 1u | save_held() << 8 | (uint32_t)st_n << 20);
     if (ui.view == V_SETUP && ui.setup_pg == 2) {
         char name[21];
         int k, rssi = 0;
@@ -1929,7 +2131,7 @@ static void draw_main(void)
     case V_SCALE: draw_scale(); break;
     case V_ARP: draw_arp(); break;
     case V_SEQ: draw_seq(); break;
-    case V_SOUND: draw_sound(); break;
+    case V_SOUND: on_store() ? draw_store() : draw_sound(); break;
     default: draw_setup(); break;
     }
     cv_blit(0, MAIN_Y);
@@ -1988,6 +2190,11 @@ static void knob_tag(char *t, int *dots, int *cur)
         put_u(put_s(b, " "), ui.track + 1u);
         *dots = NTRACKS;
         *cur = ui.track;
+    } else if (ui.view == V_SOUND) {
+        if (ui.store_pg)
+            put_s(t, "ESPAI");
+        *dots = 2;
+        *cur = ui.store_pg;
     } else if (ui.view == V_SETUP) {
         if (ui.setup_pg == 2)
             put_s(t, "BLUETOOTH");
@@ -2016,7 +2223,16 @@ static void footer_text(const char **a, const char **b, const char **c)
         break;
     case V_ARP: *a = "MANTÉN NOTES O UN ACORD"; *b = "POM 1: NO, SÍ, FIX"; break;
     case V_SEQ: *a = "BLANQUES: PASSOS"; *b = PLAT_SMK37 ? "< >, NEGRES 1-4: PISTA" : "NEGRES 1-4: PISTA"; *c = "5-8: MUT"; break;
-    case V_SOUND: *a = PLAT_SMK37 ? "PATCH, < >: SO" : "PRESETS: EL SO"; *b = PLAT_SMK37 ? "FADER 4: VOLUM" : "MASTER: VOLUM"; *c = "PLAY: CANÇÓ"; break;
+    case V_SOUND:
+        if (ui.store_pg) {
+            *a = "EDIT: SO";
+            *b = !st_n ? 0 : song.on ? "PLAY: ATURA" : "PLAY: TOCA";
+            *c = st_n ? "MANTÉN SAVE: ESBORRA" : 0;
+            if (!*b)
+                *b = "FM.F.CAT: DESA-N'HI";
+            break;
+        }
+        *a = PLAT_SMK37 ? "PATCH: SO" : "PRESETS: SO"; *b = song.on ? "PLAY: ATURA" : "PLAY: TOCA"; *c = "EDIT: ESPAI"; break;
     default:
         if (ui.setup_pg == 2) {
             *a = PLAT_SMK37 ? "< >: AJUSTOS" : "SELECT: AJUSTOS";
@@ -2048,7 +2264,7 @@ static int knob_switch(int k)                    /* a few named positions: pips,
 static void draw_knobs(void)
 {
     uint32_t h = hash(2166136261u, ui.view | (uint32_t)ui.touched << 8 | proj.bank << 16 | ui.track << 20 |
-                                       (uint32_t)fx_cc() << 24 | (uint32_t)ui.setup_pg << 25), i;
+                                       (uint32_t)fx_cc() << 24 | (uint32_t)ui.setup_pg << 25 | (uint32_t)on_store() << 28), i;
 #if PLAT_SMK37
     h = hash(h, smk.knob_page);
 #endif
@@ -2057,6 +2273,8 @@ static void draw_knobs(void)
     for (i = 0; i < 4; i++)
         h = hash(hash(h, (uint32_t)knob_get(view_knob((int)i))), proj.cc[proj.bank][i]);
     h = hash(hash(h, (uint32_t)now_touch), (uint32_t)plat_ble_state() | proj.scale << 4);
+    if (ui.view == V_SOUND)
+        h = hash(h, vol_pct() | (uint32_t)song.on << 7 | song_count() << 8);
     if (ui.view == V_SETUP && ui.setup_pg == 2)   /* the Device knob names what the scan finds */
         h = hash(h, (uint32_t)plat_ble_device() | (uint32_t)btdev_count() << 4 | (uint32_t)view_knob(0) << 8);
     if (h == ui.sig[2])
@@ -2096,6 +2314,11 @@ static void draw_knobs(void)
         knob_range(k, &lo, &hi);
         v = knob_get(k);
         knob_name(k, t);
+        if (k == K_MASTER && !v) {               /* the pot itself, not a controller number */
+            v = (int)vol_pct();
+            hi = 100;
+            put_s(t, "Volum");
+        }
         text_c(cx, vc(&FONT_XS, 13, 10), &FONT_XS, t, hot ? K_TEXT : K_DIM);
         if (knob_switch(k)) {                    /* its positions as pips */
             int n = hi - lo + 1, q, pw = 6, gap = 2, w0 = n * (pw + gap) - gap;
@@ -2348,7 +2571,7 @@ static void sp_page(void)
         sp_cat("Touch page");
         return;
     }
-    sp_cat((sp_en ? VIEW_NAME_EN : VIEW_NAME)[ui.view]);
+    sp_cat(on_store() ? "Storage" : (sp_en ? VIEW_NAME_EN : VIEW_NAME)[ui.view]);
     sp_cat(" page");
     if (ui.view == V_PLAY) {
         sp_cat(", bank ");
@@ -2412,6 +2635,19 @@ static void sp_screen(int all)
         break;
     }
     case V_SOUND:
+        if (ui.store_pg) {
+            song_t g;
+            sp_cat(". ");
+            sp_num(st_n);
+            sp_cat(" songs kept, ");
+            sp_num(store_free(0) * ST_SEC / 1024u);
+            sp_cat(" kilobytes free");
+            if (st_n && song_get(song_sel(), &g)) {
+                sp_cat(". ");
+                sp_cat(g.title);
+            }
+            break;
+        }
         if (proj.sound == SOUND_OFF) {
             sp_cat(". The onboard sounds are off");
             break;
@@ -2501,6 +2737,8 @@ static uint32_t sp_ctx_sig(void)
         h = hash(h, ui.track);
     else if (ui.view == V_SETUP)
         h = hash(h, ui.setup_pg);
+    else if (ui.view == V_SOUND)
+        h = hash(h, ui.store_pg);
     return h;
 }
 static void sp_snap(void)
@@ -2508,6 +2746,7 @@ static void sp_snap(void)
     int i;
     for (i = 0; i < 4; i++)
         sp.val[i] = (int16_t)(view_knob(i) == K_NONE ? 0 : knob_get(view_knob(i)));
+    sp.vol = (int16_t)vol_pct();
     sp.chan = proj.chan;
     sp.program = proj.program;
     sp.playing = ui.playing;
@@ -2589,6 +2828,14 @@ static void speak_(void)
         sp_snap();
         sp_n = 0;
         sp_knob(view_knob(changed));
+        ann_later(sp_buf, ANN_NOW, 120u, now);
+        return;
+    }
+    if (!PLAT_SMK37 && !proj.master_cc && sp.vol != (int16_t)vol_pct()) {
+        sp_snap();
+        sp_n = 0;
+        sp_cat("Volume ");
+        sp_num(vol_pct());
         ann_later(sp_buf, ANN_NOW, 120u, now);
         return;
     }
@@ -2789,7 +3036,7 @@ void ui_init(void)
 #endif
     ui.touched = -1;
     ui.master_sent = -1;
-    ui.master_raw = (int32_t)plat_master();
+    ui.master_raw = ui.vol_raw = ui.vol_at = (int32_t)plat_master();
     lcd_fill(0, 0, 240, 240, K_BG);
     touch_on(0);
     touch_apply();                       /* Touch as saved */
@@ -2802,6 +3049,8 @@ void ui_frame(void)
     input();
     dev_scan();
     autosave();
+    if (ui.song_t && (int32_t)(plat_ms() - ui.song_t) >= 0)
+        song_start(song_sel());
     draw_header();
     plat_yield();
     draw_main();

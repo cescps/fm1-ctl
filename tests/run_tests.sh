@@ -27,6 +27,7 @@ run() {
 }
 run gm sh -c "$CC -O2 -std=gnu99 -w -DPLAT_HOST -Iapp -Iapp/dsp -Iapp/dsp/eas -Ibase/include -o $OUT/gm_test tests/host/gm_test.c \
     \$(ls app/dsp/eas/*.c | grep -v 'wt_22khz\\|wt_200k_samples') -lm && $OUT/gm_test"
+run songs sh -c "$CC -O2 -w -Iapp -o $OUT/songs_test tests/host/songs_test.c && $OUT/songs_test"
 if [ -f $B/ctl.fwsc ]; then
     run ota-entry sh -c "$CC -w -o $OUT/ota_test base/tests/ota_test.c && $OUT/ota_test $B/ctl.fwsc"
     run update-loader sh -c "head -c 100000 $B/ctl.bin > $OUT/old_app.bin && \
