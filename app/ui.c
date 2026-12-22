@@ -1467,7 +1467,7 @@ static void input(void)
     if ((e = plat_enc(EN_ALGO)) != 0)
         channel_to(proj.chan + e);
     if ((e = plat_enc(EN_PRESET)) != 0)
-        program_step(e);
+        program_step(accel(EN_PRESET, e, 127));   /* 128 sounds: a quick turn skips ahead */
 #endif
     for (i = 0; i < 4; i++)
         if ((e = plat_enc(EN_K1 + (int)i)) != 0) {

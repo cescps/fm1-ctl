@@ -63,11 +63,11 @@ said Scale chromatic
 turn ALGO 1
 wait 300
 said Channel 2, Finger Bass. Lowest key F2
-turn PRESET 19 20
+spin PRESET 19
 wait 300
 said Program 53, Choir Aahs
 turn ALGO -1
-turn PRESET -52 20
+spin PRESET -52
 wait 300
 # the transport, the buttons' messages
 tap PLAY

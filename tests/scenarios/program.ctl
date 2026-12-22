@@ -29,3 +29,11 @@ spin K1 1
 wait 100
 expect sound 0
 expect synth_program 34
+# PRESETS turned quickly skips ahead, slowly goes one by one
+turn PRESET 5 10
+wait 100
+expect program 59
+wait 300
+turn PRESET -2 200
+wait 100
+expect program 57
