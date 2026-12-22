@@ -20,6 +20,45 @@ static void smk_cc_defaults(void)
         }
 }
 #endif
+/* the channels ready to play: 1-5 the parts of a song (piano, bass, pad, electric piano, organ), 6-9 guitar, strings,
+ * choir, brass, 10 the drums, 11-12 sax and flute, 13-14 vibraphone and harp, 15-16 synth lead and synth bass. The levels
+ * (CC 7) make them equally loud on the FM-1's speaker (web/levels.json); the drums start at their kick and snare */
+#define CH_MAGIC 0x53484331u
+static const uint8_t CH_PROG[16] = {0, 33, 90, 4, 16, 25, 48, 52, 61, 0, 65, 73, 11, 46, 81, 38};
+static const uint8_t CH_VOL[16] = {100, 91, 98, 95, 100, 112, 112, 87, 112, 100, 108, 68, 110, 112, 112, 112};
+static const int8_t CH_OCT[16] = {0, -1, 0, 0, 0, 0, 0, 0, 0, -2, 0, 0, 0, 0, 0, -1};
+/* the project's program, octave and volume knobs show the channel's */
+void project_channel(void)
+{
+    int b, k, c = proj.chan;
+    proj.program = proj.ch.prog[c];
+    proj.octave = proj.ch.oct[c];
+    for (b = 0; b < NBANKS; b++)
+        for (k = 0; k < NKNOBS; k++)
+            if (proj.cc[b][k] == 7)
+                proj.val[b][k] = proj.ch.vol[c];
+}
+static void channel_defaults(void)
+{
+    int c;
+    proj.ch.magic = CH_MAGIC;
+    for (c = 0; c < 16; c++) {
+        proj.ch.prog[c] = CH_PROG[c];
+        proj.ch.vol[c] = CH_VOL[c];
+        proj.ch.oct[c] = CH_OCT[c];
+    }
+    project_channel();
+}
+static int channels_valid(void)
+{
+    int c;
+    if (proj.ch.magic != CH_MAGIC)
+        return 0;
+    for (c = 0; c < 16; c++)
+        if (proj.ch.prog[c] > 127u || proj.ch.vol[c] > 127u || proj.ch.oct[c] < -3 || proj.ch.oct[c] > 3)
+            return 0;
+    return 1;
+}
 /* the sequencer: General MIDI drums (kick, snare, closed hat, clap) */
 static const uint8_t TRK_DEFAULT[NTRACKS][4] = {{16, 4, 0, 36}, {16, 2, 4, 38}, {16, 8, 0, 42}, {12, 3, 2, 39}};
 
@@ -69,6 +108,7 @@ void project_defaults(void)
         t->note = TRK_DEFAULT[k][3];
         t->pat = euclid(t->steps, t->hits, t->rot);
     }
+    channel_defaults();
 }
 
 static int project_valid(void)
@@ -111,7 +151,7 @@ int project_load(void)
     memset(&proj, 0, sizeof proj);
     n = plat_store_load(OBJ_PROJ, &proj, sizeof proj);
 #if PLAT_SMK37
-    if (n > 0 && n <= (int)(sizeof proj - sizeof proj.smk))
+    if (n > 0 && n <= (int)offsetof(project_t, smk))
         smk_cc_defaults();
 #endif
     if (n >= 8 && project_valid()) {
@@ -119,6 +159,8 @@ int project_load(void)
             proj.sound = SOUND_IN;
             proj.in_mute = 1;
         }
+        if (!channels_valid())                   /* saved before the channels had their own sound */
+            channel_defaults();
         return 0;
     }
     project_defaults();

@@ -251,7 +251,11 @@ static char *prog_name(char *b, uint32_t p)
 /* ------------------------------------------------------------- MIDI --- */
 static uint32_t pkt3(uint32_t st, uint32_t d1, uint32_t d2) { return (st >> 4) | st << 8 | d1 << 16 | d2 << 24; }
 /* the onboard synth on the program shown (only there: the program goes out over MIDI when PRESETS turns) */
-static void synth_program(void) { ctl_send(pkt3(0xC0u | proj.chan, proj.program, 0), TO_SYNTH); }
+static void synth_channel(uint32_t c)            /* the channel's own sound and level */
+{
+    ctl_send(pkt3(0xC0u | c, proj.ch.prog[c], 0), TO_SYNTH);
+    ctl_send(pkt3(0xB0u | c, 7, proj.ch.vol[c]), TO_SYNTH);
+}
 
 static void send(uint32_t pkt, uint32_t to) { ctl_send(pkt, to); }   /* (fm1-base counts each port's messages) */
 static void play(uint32_t st, uint32_t d1, uint32_t d2) { send(pkt3(st | proj.chan, d1, d2), TO_USB | TO_BLE); }
@@ -260,6 +264,8 @@ static void cc(uint32_t num, uint32_t v)
 {
     char *b;
     play(0xB0u, num, v);
+    if (num == 7)                        /* the channel keeps its level */
+        proj.ch.vol[proj.chan] = (uint8_t)v;
     b = put_u(put_s(ui.last, "CC "), num);
     put_u(put_s(b, " = "), v);
 }
@@ -959,7 +965,7 @@ static void octave(int d)
     int o = proj.octave + d;
     if (o < -3 || o > 3)
         return;
-    proj.octave = (int8_t)o;
+    proj.octave = proj.ch.oct[proj.chan] = (int8_t)o;
     put_note(t, proj.scale ? SCALE0_NOTE + proj.root + 12 * o : KEY0_NOTE + 12 * o);
     say("TECLA MÉS GREU", t);
     mark_dirty();
@@ -1202,7 +1208,14 @@ static void channel_to(int c)
         play(0xE0u, 0, 64);
 #endif
     proj.chan = (uint8_t)c;
-    synth_program();
+    project_channel();
+    synth_channel((uint32_t)c);
+    {                                    /* "CANAL 2  Baix amb dits" */
+        char n[12], p[32];
+        put_u(put_s(n, "CANAL "), (uint32_t)c + 1u);
+        prog_name(p, proj.program);
+        say_as(n, p, 0);
+    }
 #if PLAT_SMK37
     if (ui.sustain)
         play(0xB0u, 64, 127);
@@ -1220,7 +1233,7 @@ static void program_step(int e)
 {
     int p = clamp(proj.program + e, 0, 127);
     if (p != proj.program) {
-        proj.program = (uint8_t)p;
+        proj.program = proj.ch.prog[proj.chan] = (uint8_t)p;
         play(0xC0u, (uint32_t)p, 0);
         prog_name(put_s(put_u(ui.last, (uint32_t)p + 1u), " "), p);
         mark_dirty();
@@ -2714,8 +2727,12 @@ static void sp_channel(void)
     sp_n = 0;
     sp_cat("Channel ");
     sp_num(proj.chan + 1u);
-    if (proj.chan == 9 && proj.sound != SOUND_OFF)
-        sp_cat(", drum kit");
+    if (proj.sound != SOUND_OFF) {
+        sp_cat(", ");
+        sp_cat(proj.chan == 9 ? "drum kit" : GM_NAME(proj.program));
+    }
+    sp_cat(". Lowest key ");
+    sp_note(proj.scale ? SCALE0_NOTE + proj.root + 12 * proj.octave : KEY0_NOTE + 12 * proj.octave);
 }
 
 /* the page's name: "Play page, bank A", "Sequencer page, track 2", "Touch page" */
@@ -3223,7 +3240,11 @@ void ui_init(void)
     lcd_fill(0, 0, 240, 240, K_BG);
     touch_on(0);
     touch_apply();                       /* Touch as saved */
-    synth_program();                     /* the saved program, which the screen shows */
+    {                                    /* every channel ready with its sound, also for MIDI in */
+        uint32_t c;
+        for (c = 0; c < 16u; c++)
+            synth_channel(c);
+    }
 }
 
 static void dev_scan(void);

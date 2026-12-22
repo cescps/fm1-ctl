@@ -173,7 +173,7 @@ expect chan 1
 fixed
 out
 key37 36 down 20
-expect_out USB 91 4F 64
+expect_out USB 91 43 64
 key37 36 up
 tap SAVE
 reboot

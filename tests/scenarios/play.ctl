@@ -20,7 +20,7 @@ expect chan 2
 tapkey 0
 expect_out USB 92 35 64
 spin PRESET 5
-expect_out USB C2 05 00
+expect_out USB C2 5F 00
 spin K1 -10
 expect_out USB B2 4A 36
 out

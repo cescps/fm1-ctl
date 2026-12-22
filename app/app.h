@@ -3,6 +3,7 @@
 /* Ctl app: the settings (everything that is saved), the engine (clock, arpeggiator, sequencer) and its half of the
  * contract with fm1-base (device/unity.c, host/plat_host.c). */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include "plat.h"
 #include "gm.h"
@@ -73,12 +74,18 @@ typedef struct {
         uint8_t cc[NBANKS][4], val[NBANKS][4];
     } smk;
 #endif
+    struct {                             /* each channel's own sound, level and octave (0 in older projects: the defaults) */
+        uint32_t magic;
+        uint8_t prog[16], vol[16];
+        int8_t oct[16];
+    } ch;
 } project_t;
 
 extern project_t proj;
 
 void project_defaults(void);
 int project_load(void);                  /* 0 = loaded; else defaults are in place */
+void project_channel(void);               /* program, octave and volume: the channel's own */
 int project_save(void);                  /* 0 = saved and verified */
 uint16_t euclid(int steps, int hits, int rot);
 

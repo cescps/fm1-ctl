@@ -137,16 +137,16 @@ int app_expect(const char *what, int *got)
 static void run_ms(uint32_t ms);
 #endif
 #include "../tests/host/song_data.h"
+#if PLAT_SMK37
+#define LEGACY_SIZE offsetof(project_t, smk)
+#else
+#define LEGACY_SIZE offsetof(project_t, ch)
+#endif
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     (void)a, (void)b, (void)c, (void)d;
-#if PLAT_SMK37
-    if (!strcmp(cmd, "legacy_project")) {
-        if (plat_store_save(OBJ_PROJ, &proj, sizeof proj - sizeof proj.smk) != 0)
-            return 0;
-        return 1;
-    }
-#endif
+    if (!strcmp(cmd, "legacy_project"))  /* the settings as an older version saved them: without its last part */
+        return plat_store_save(OBJ_PROJ, &proj, LEGACY_SIZE) == 0;
     if (!strcmp(cmd, "songs")) {         /* songs N: the first N of the tests' songs, kept as the web page would */
         int i;
         for (i = 0; i < atoi(a) && i < SONGS; i++)
