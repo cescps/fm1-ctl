@@ -155,6 +155,21 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
                 return 0;
         return 1;
     }
+#if FM1B_BLE
+    if (!strcmp(cmd, "ble_sysex")) {     /* ble_sysex HEX: a frame (F0 .. F7) from Bluetooth, in packets; the clock in between */
+        uint8_t f[700];
+        uint32_t n = strlen(a) / 2u, i, k, v;
+        for (i = 0; i < n && i < sizeof f && sscanf(a + 2u * i, "%2x", &v) == 1; i++)
+            f[i] = (uint8_t)v;
+        for (i = 0; i < n; i += k) {
+            k = n - i > 3u ? 3u : n - i;
+            bsx_in((n - i > 3u ? 4u : 4u + k) | (uint32_t)f[i] << 8 | (k > 1u ? (uint32_t)f[i + 1u] << 16 : 0u) |
+                   (k > 2u ? (uint32_t)f[i + 2u] << 24 : 0u));
+            bsx_in(0xFu | 0xF8u << 8);
+        }
+        return 1;
+    }
+#endif
     if (!strcmp(cmd, "fixed")) {         /* the keys at the fixed velocity, no aftertouch */
         proj.touch = 0;
         proj.at_mode = AT_OFF;

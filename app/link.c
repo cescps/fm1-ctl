@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The web page's link (fm.f.cat) over USB: MASTER's position as it turns, and the songs kept in the FM-1: to list, play and edit.
+/* The web page's link (fm.f.cat) over USB and Bluetooth: MASTER's position as it turns, and the songs kept in the FM-1: to list, play and edit.
  * SysEx, F0 7D 46 4D cmd args.. F7 ("FM"):
  *   page -> FM-1   1 HELLO         listen (again every ~2 s: a page not heard for 5 s is gone)
  *                  2 SONG n        its title and length
@@ -50,6 +50,8 @@ static uint32_t lk_head(uint8_t *f, uint32_t cmd)
 static void lk_send(uint8_t *f, uint32_t n)
 {
     f[n++] = 0xF7;
+    if (!app_sysex_route(1, f, n))       /* (blesx.c: SX_LINK) */
+        return;
     if (plat_sysex_room() >= n)          /* never waits: a STATE lost is followed by another, a SONG is asked again */
         plat_sysex_send(f, n);
 }

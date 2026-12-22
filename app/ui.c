@@ -477,6 +477,9 @@ static void follow_cc(uint32_t num, uint32_t v)
 }
 
 static const uint32_t THRU[NPORTS] = {TO_BLE | (PLAT_SMK37 ? TO_TRS : 0), TO_USB, TO_USB | TO_BLE};
+#if FM1B_BLE
+static int bsx_in(uint32_t pkt);         /* blesx.c */
+#endif
 static void midi_in(void)
 {
     uint32_t pkt;
@@ -485,6 +488,10 @@ static void midi_in(void)
         uint32_t st = (pkt >> 8) & 0xFFu, n = (pkt >> 16) & 0x7Fu, v = pkt >> 24;
         if (port < 0 || port >= NPORTS)
             continue;
+#if FM1B_BLE
+        if (port == PORT_BLE && bsx_in(pkt))
+            continue;                    /* the web page's */
+#endif
         send(pkt & ~0xF0u, THRU[port] | TO_NOSYNTH);  /* cable 0 */
         if (!proj.in_mute)
             send(pkt & ~0xF0u, TO_SYNTH);
@@ -642,6 +649,13 @@ static const char *bt_status(void)
         return "failed";
     return plat_ble_linked() || plat_ble_device() == BLE_DEV_READY ? "connected" : "ready";   /* (linked: it holds
                                                                                                 * the FM-1, listening or not) */
+}
+/* the same on the screen, in Catalan */
+static const char *bt_word(void)
+{
+    int s = plat_ble_state();
+    return proj.ble_off ? "apagat" : s == BLE_OFF ? "aturat" : s == BLE_STARTING ? "engegant-se" : s == BLE_FAILED ? "no funciona" :
+           plat_ble_linked() || plat_ble_device() == BLE_DEV_READY ? "connectat" : "a punt";
 }
 /* FX held on Play: the knobs set the bank's controller numbers, shown once it has been held a moment
  * (a tap to change banks does not flash them) or a knob turns */
@@ -934,7 +948,7 @@ static void knob_set(int k, int v)
         case K_BT:
             proj.ble_off = (uint8_t)!v;
             plat_ble_enable(v);
-            say("BLUETOOTH", v ? "ON" : "OFF");
+            say("BLUETOOTH", v ? "ENGEGAT" : "APAGAT");
             break;
         default: return;
         }
@@ -1133,7 +1147,7 @@ static void button_up(int b)
         }
         if (ui.view == V_SETUP && ui.setup_pg == 2 && bt_stopped()) {   /* stopped after a crash: start it */
             plat_ble_start();
-            say("BLUETOOTH", "STARTING");
+            say("BLUETOOTH", "ENGEGANT-SE");
             break;
         }
         if (FM1B_BLE_CENTRAL && ui.view == V_SETUP && ui.setup_pg == 2 && plat_ble_state() == BLE_READY &&
@@ -1444,7 +1458,7 @@ static void input(void)
         ui.save_long = 1;
         if (plat_ble_state() == BLE_OFF) {
             plat_ble_start();
-            say("BLUETOOTH", "STARTING");
+            say("BLUETOOTH", "ENGEGANT-SE");
         }
     }
 #if PLAT_SMK37
@@ -1894,6 +1908,17 @@ static void draw_ports(int32_t y0)
         }
         return;
     }
+    if (!PLAT_SMK37) {                           /* with Bluetooth: the same, narrower (its state is in the bar) */
+        for (p = 0; p < NPORTS; p++) {
+            int32_t x = 8 + p * 76;
+            cv_round(x, y0, 72, 24, 6, K_PANEL);
+            cv_text(x + 8, vc(&FONT_S, y0, 24), &FONT_S, PORT_NAME[p], K_TEXT);
+            cv_round(x + 42, y0 + 8, 8, 8, 4, lit(p, 0) ? K_COOL : K_LINE);
+            if (p != PORT_TRS)
+                cv_round(x + 56, y0 + 8, 8, 8, 4, lit(p, 1) ? K_HOT : K_LINE);
+        }
+        return;
+    }
     for (p = 0; p < NPORTS; p++) {
         int32_t x = 8 + slot * 78;
         if (!FM1B_BLE && p == PORT_BLE)
@@ -1908,7 +1933,7 @@ static void draw_ports(int32_t y0)
         if (p < 2 || PLAT_SMK37)
             cv_round(x + 52, y0 + 18, 8, 8, 4, o ? K_HOT : K_LINE);   /* out */
         if (p == PORT_BLE) {
-            st = bt_status();                /* a computer, or a device */
+            st = bt_word();                  /* a computer, or a device */
             sc = st[0] == 'c' ? K_COOL_D : K_DIM;
         } else {
             st = p == PORT_TRS ? (PLAT_SMK37 ? "només sortida" : "només entrada") : "";
@@ -2081,31 +2106,31 @@ static void draw_bt(void)
     if (proj.ble_off || s != BLE_READY) {
         const char *a, *b;
         if (proj.ble_off) {
-            a = "Bluetooth off";
-            b = "KNOB 4 turns it on.";
+            a = "Bluetooth apagat";
+            b = "El POM 4 l'engega.";
         } else if (s == BLE_OFF) {
-            a = "Bluetooth stopped";
-            b = "It stopped after a crash. SAVE starts it.";
+            a = "Bluetooth aturat";
+            b = "Ha fallat. SAVE el torna a engegar.";
         } else if (s == BLE_STARTING) {
-            a = "Bluetooth starting";
-            b = "A moment.";
+            a = "Bluetooth engegant-se";
+            b = "Un moment.";
         } else {
-            a = "Bluetooth failed";
-            b = "Turn the FM-1 off and on again.";
+            a = "El Bluetooth no funciona";
+            b = "Apaga l'FM-1 i torna'l a engegar.";
         }
         cv_text(10, 2, &FONT_S, a, K_TEXT);
         cv_text(10, 24, &FONT_XS, b, K_DIM);
         return;
     }
-    cv_text(10, 2, &FONT_S, "Computer or tablet", K_TEXT);
+    cv_text(10, 2, &FONT_S, "Bluetooth", K_TEXT);
     if (plat_ble_connected()) {
-        text_r(230, 4, &FONT_XS, "connected", K_COOL_D);
+        text_r(230, 4, &FONT_XS, "connectat", K_COOL_D);
     } else if (plat_ble_linked()) {                  /* linked, its MIDI never started: it hides the FM-1 */
-        text_r(230, 4, &FONT_XS, "connected", K_COOL_D);
-        cv_text(10, 20, &FONT_XS, "No MIDI yet. Mac: reopen Audio MIDI Setup.", K_HOT);
+        text_r(230, 4, &FONT_XS, "connectat", K_COOL_D);
+        cv_text(10, 20, &FONT_XS, "Encara sense MIDI. Torna-hi des del web.", K_HOT);
     } else {
-        text_r(230, 4, &FONT_XS, "not connected", K_DIM);
-        cv_text(10, 20, &FONT_XS, "Connect to \"FM-1\" in its Bluetooth MIDI.", K_DIM);
+        text_r(230, 4, &FONT_XS, "a punt", K_DIM);
+        cv_text(10, 20, &FONT_XS, "A fm.f.cat, clica Bluetooth i tria FM-1.", K_DIM);
     }
     if (!FM1B_BLE_CENTRAL)
         return;
@@ -2139,10 +2164,10 @@ static void draw_setup(void)                     /* the settings below; what the
         draw_touch();
         return;
     }
-    if (!FM1B_BLE && !PLAT_SMK37) {              /* what is plugged, and this firmware: a name, then what it says */
-        static const char *const ROW[4] = {"USB", "TRS", "Bateria", "Firmware"};
-        int plugged, bars = battery(&plugged), i;
-        for (i = 0; i < 4; i++) {
+    if (!PLAT_SMK37) {                           /* what is plugged, and this firmware: a name, then what it says */
+        static const char *const ROW[5] = {"USB", "TRS", "Bateria", "Firmware", "Bluetooth"};
+        int plugged, bars = battery(&plugged), i, n = FM1B_BLE ? 5 : 4;
+        for (i = 0; i < n; i++) {
             switch (i) {
             case 0:
                 b = put_u(put_s(t, "entren "), plat_midi_count(PORT_USB, 0));
@@ -2150,10 +2175,11 @@ static void draw_setup(void)                     /* the settings below; what the
                 break;
             case 1: put_u(put_s(t, "entren "), plat_midi_count(PORT_TRS, 0)); break;
             case 2: put_s(put_s(t, battery_word(bars)), plugged ? ", endollada" : ""); break;
-            default: put_s(t, "CTL-1 " APP_VERSION); break;
+            case 3: put_s(t, "CTL-1 " APP_VERSION); break;
+            default: put_s(t, bt_word()); break;
             }
-            cv_text(8, 5 + i * 18, &FONT_XS, ROW[i], K_DIM);
-            cv_text(72, 5 + i * 18, &FONT_XS, t, K_TEXT);
+            cv_text(8, 4 + i * (n == 5 ? 15 : 18), &FONT_XS, ROW[i], K_DIM);
+            cv_text(72, 4 + i * (n == 5 ? 15 : 18), &FONT_XS, t, K_TEXT);
         }
         cv_rect(8, 80, 224, 1, K_LINE);
         cv_text(8, 86, &FONT_XS, "Els canvis es desen sols. SAVE: ara mateix.", K_DIM);
@@ -3217,8 +3243,8 @@ static void speak_dump(void) { sp_en = 1; speak_dump_(); sp_en = 0; }
 static void speak_dump_(void)
 {
     static const char *const MSG[][2] = {{"LOWEST KEY", "F#3"}, {"LOWEST KEY", "C0"}, {"SUSTAIN", "LOCKED"},
-                                         {"SAVED", 0}, {"BLUETOOTH", "STARTING"}, {"BLUETOOTH OFF", "AFTER A CRASH"},
-                                         {"BLUETOOTH", "ON"}, {"BLUETOOTH", "OFF"}};
+                                         {"SAVED", 0}, {"BLUETOOTH", "ENGEGANT-SE"}, {"BLUETOOTH OFF", "AFTER A CRASH"},
+                                         {"BLUETOOTH", "ENGEGAT"}, {"BLUETOOTH", "APAGAT"}};
     static uint8_t keep_ui[sizeof ui];
     project_t keep = proj;
     int v, q, x, i, k;

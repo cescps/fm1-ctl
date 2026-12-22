@@ -8,6 +8,7 @@
 #include "song.c"
 #include "ui.c"
 #include "link.c"
+#include "blesx.c"
 
 /* MIDI out: to the ports, and to the onboard synth (channel messages only: its queue is single-writer, and this
  * runs under the lock or in the tick; with Sound off no notes, but programs and controllers still set) */

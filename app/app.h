@@ -123,6 +123,8 @@ void app_say(const char *a, const char *b);
 #define APP_GAIN(m) (proj.master_cc ? 4096u : (m) * (m) >> 12)   /* MASTER sends a controller: full; else the volume */
 #endif
 #define APP_BLE_AT_BOOT (!proj.ble_off)  /* Bluetooth at power-on: as the player left it */
+#define APP_SYSEX_ROUTE                  /* the SysEx answers over Bluetooth too (blesx.c) */
+int app_sysex_route(int page, const uint8_t *f, uint32_t n);
 #define APP_SYSEX                        /* the web page's link: MASTER's position, the songs (link.c) */
 int app_sysex(const uint8_t *p, uint32_t n);
 #define APP_TICK                         /* the clock, arpeggiator and sequencer (engine_tick) */
