@@ -1,4 +1,5 @@
 # the page's PLAY from a place (link.c): the song goes on from there, with its notes to come, and back
+songs 6
 wait 2000
 sysex F0 7D 46 4D 01 F7
 wait 50

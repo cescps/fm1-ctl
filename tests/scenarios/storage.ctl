@@ -30,9 +30,9 @@ expect kept 2
 wait 2500
 shot espai.png
 turn SELECT -1
-expect song_n 22
+expect song_n 0
 turn SELECT -1
-expect song_n 22
+expect song_n 0
 tap PLAY
 wait 2500
 expect song 1
@@ -51,7 +51,7 @@ expect song 0
 wait 1500
 expect kept 1
 release SAVE
-expect song_n 22
+expect song_n 0
 wait 2000
 tap EDIT
 expect store_pg 0
@@ -69,4 +69,4 @@ press SAVE
 wait 1200
 release SAVE
 expect kept 0
-expect song_n 21
+expect song_n 0

@@ -1,4 +1,5 @@
 # the web page's link (app/link.c)
+songs 6
 wait 2000
 sysex F0 7D 46 4D 01 F7
 wait 50

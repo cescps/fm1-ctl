@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The web page's link (fm.f.cat) over USB: MASTER's position as it turns, and the built-in songs to list and play.
+/* The web page's link (fm.f.cat) over USB: MASTER's position as it turns, and the songs kept in the FM-1: to list, play and edit.
  * SysEx, F0 7D 46 4D cmd args.. F7 ("FM"):
  *   page -> FM-1   1 HELLO         listen (again every ~2 s: a page not heard for 5 s is gone)
  *                  2 SONG n        its title and length
@@ -9,19 +9,23 @@
  *                  7 DATA seq (14), bytes   its next bytes, 448 at most (all but the last frame), each 7 as 8: their high
  *                          bits first (bit k: byte k), then the seven
  *                  8 DONE crc (35)   the CRC-32 of it all
- *                  9 DROP n        a kept song, gone
- *   FM-1 -> page   1 HELLO ver, songs, how many are built in (the kept ones follow), free 4 KB sectors, the longest
+ *                  9 DROP n [k]    a song, gone
+ *                  11 NAME n k title 0 artist   another name for it
+ *                  12 ORDER k n0 n1 ..   the songs in another order: the n0-th first, ...
+ *                          k: a number that is another one for each edit. The same again (its answer was lost) is only
+ *                          answered. LK_VER 4
+ *   FM-1 -> page   1 HELLO ver, songs, 0 (built-in ones, before LK_VER 4), free 4 KB sectors, the longest
  *                          run of them, version text
- *                  2 SONG n, length in s (14 bits, high first), title, 0, artist; a kept one: 0, its KB (14)
+ *                  2 SONG n, length in s (14 bits, high first), title, 0, artist, 0, its KB (14)
  *                  5 STATE volume (0..100), MASTER's controller (0: it is the volume), song, playing, how far in
  *                          tenths of a second (14 bits, high first)
  *                  10 ROLL start, then per note about to sound (2.4 s before): when (21 bits) and how long (14), in 4 ms
  *                          units, channel, note, program. start: a number per start, also in STATE
- *                  6, 7, 8, 9 the answers: 0 done, else why not (LK_E_*); 7 with its seq, 8 with the song's number
+ *                  6, 7, 8, 9, 11, 12 the answers: 0 done, else why not (LK_E_*); 7 with its seq, 8 with the song's number
  * Numbers over 7 bits: seven a byte, high first. Text is UTF-8, a byte b over 127 as 1, b & 127. STATE goes out when something in it changes (a song's place twice
  * a second). Nothing is sent while no page listens. */
-enum { LK_HELLO = 1, LK_SONG = 2, LK_PLAY = 3, LK_STOP = 4, LK_STATE = 5, LK_KEEP = 6, LK_DATA = 7, LK_DONE = 8, LK_DROP = 9, LK_ROLL = 10 };
-#define LK_VER 3u
+enum { LK_HELLO = 1, LK_SONG = 2, LK_PLAY = 3, LK_STOP = 4, LK_STATE = 5, LK_KEEP = 6, LK_DATA = 7, LK_DONE = 8, LK_DROP = 9, LK_ROLL = 10, LK_NAME = 11, LK_ORDER = 12 };
+#define LK_VER 4u
 #define LK_GONE_MS 5000u
 static struct { uint8_t on; uint32_t heard, sent_t, sig; } lk;
 
@@ -63,7 +67,7 @@ static void lk_song(uint32_t i)
     n = lk_text(f, n, 110, g.title);
     f[n++] = 0;
     n = lk_text(f, n, 190, g.artist);
-    if (i >= SONGS) {                    /* a kept one: the KB it takes */
+    {                                    /* the KB it takes */
         uint32_t kb = st_secs(g.n) * ST_SEC / 1024u;
         f[n++] = 0;
         f[n++] = (uint8_t)(kb >> 7 & 0x7Fu);
@@ -155,9 +159,9 @@ static void lk_answer(uint32_t cmd, uint32_t rc, uint32_t v)
     f[n++] = (uint8_t)(v & 0x7Fu);
     lk_send(f, n);
 }
-static void lk_keep(const uint8_t *p, uint32_t n)   /* KEEP, DATA, DONE, DROP: the flash is written, so nothing plays */
+static void lk_keep(const uint8_t *p, uint32_t n)   /* KEEP, DATA, DONE, DROP, NAME, ORDER: the flash is written, so nothing plays */
 {
-    static uint8_t b[448];
+    static uint8_t b[448], edit_k, edit_rc;
     uint32_t i, k = 0, seq;
     int rc;
     if (song.on)
@@ -187,7 +191,7 @@ static void lk_keep(const uint8_t *p, uint32_t n)   /* KEEP, DATA, DONE, DROP: t
         if (n < 9u)
             break;
         rc = store_end(lk_num(p + 4, 5));
-        i = rc ? 0 : SONGS + st_last;
+        i = rc ? 0 : st_last;
         if (!rc) {
             proj.song = (uint8_t)i;
             say("CANÇÓ", "DESADA");
@@ -197,8 +201,24 @@ static void lk_keep(const uint8_t *p, uint32_t n)   /* KEEP, DATA, DONE, DROP: t
     default:
         if (n < 5u)
             break;
-        rc = song_drop(p[4]);
-        lk_answer(LK_DROP, (uint32_t)rc, p[4]);
+        /* DROP n k, NAME n k .., ORDER k ..: once for each k */
+        k = p[3] == LK_ORDER ? p[4] : n > 5u ? p[5] : 0u;
+        if (!k || k != edit_k) {
+            if (p[3] == LK_DROP) {
+                rc = song_drop(p[4]);
+            } else if (p[3] == LK_ORDER) {
+                rc = song_order(p + 5, n - 5u);
+            } else {
+                char title[ST_TITLE], artist[ST_ARTIST];
+                if (n < 7u)
+                    break;
+                lk_word(lk_word(p + 6, p + n, title, sizeof title), p + n, artist, sizeof artist);
+                rc = store_name(p[4], title, artist);
+            }
+            edit_k = (uint8_t)k;
+            edit_rc = (uint8_t)rc;
+        }
+        lk_answer(p[3], edit_rc, p[4]);
         break;
     }
     lk.sig = 0;
@@ -217,7 +237,7 @@ int app_sysex(const uint8_t *p, uint32_t n)
         lk.heard = plat_ms();
         f[k++] = LK_VER;
         f[k++] = (uint8_t)song_count();
-        f[k++] = SONGS;
+        f[k++] = 0;
         f[k++] = (uint8_t)store_free(0);
         f[k++] = (uint8_t)store_free(1);
         k = lk_text(f, k, 38, APP_VERSION);
@@ -236,7 +256,7 @@ int app_sysex(const uint8_t *p, uint32_t n)
     case LK_STOP:
         song_stop();
         break;
-    case LK_KEEP: case LK_DATA: case LK_DONE: case LK_DROP: lk_keep(p, n); break;
+    case LK_KEEP: case LK_DATA: case LK_DONE: case LK_DROP: case LK_NAME: case LK_ORDER: lk_keep(p, n); break;
     default: break;
     }
     return 1;

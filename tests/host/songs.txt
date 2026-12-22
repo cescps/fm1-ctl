@@ -1,0 +1,23 @@
+# The songs in the FM-1: file.mid | title | artist (eines/gen-songs.mjs, in cescps/fm-1)
+../../../../musica/Rock Burwell - Love is in the Air · Pt. 1.mid | Love is in the Air | Rock Burwell
+~/Music/Ctrl/MIDI FM-1 v2/Bad Bunny - DtMF.mid | DtMF | Bad Bunny
+~/Music/Ctrl/MIDI FM-1 v2/Aitana - SUPERESTRELLA.mid | Superestrella | Aitana
+~/Music/Ctrl/MIDI FM-1 v2/Guillem Gisbert - Les coses anaven bé (videoclip oficial).mid | Les coses anaven bé | Guillem Gisbert
+~/Music/Ctrl/MIDI FM-1 v2/Miki Núñez, The Tyets - Raquel Sans (Official).mid | Raquel Sans | Miki Núñez, The Tyets
+~/Music/Ctrl/MIDI FM-1 v2/C. Tangana - Demasiadas Mujeres.mid | Demasiadas mujeres | C. Tangana
+~/Music/Ctrl/MIDI FM-1 v2/Judeline - CANIJO.mid | Canijo | Judeline
+../../../../musica/Nadales - Jingle Bells.mid | Jingle Bells | Nadales
+../../../../musica/Nadales - Nit de pau.mid | Nit de pau | Nadales
+../../../../musica/Nadales - Joy to the World.mid | Joy to the World | Nadales
+../../../../musica/Nadales - Adeste Fideles.mid | Adeste Fideles | Nadales
+../../../../musica/Nadales - Carol of the Bells.mid | Carol of the Bells | Nadales
+../../../../musica/Beethoven - Per a Elisa.mid | Per a Elisa | Beethoven
+../../../../musica/Bach - Preludi en do major.mid | Preludi en do major | Bach
+../../../../musica/Pachelbel - Cànon en re.mid | Cànon en re | Pachelbel
+../../../../musica/Mozart - Marxa turca.mid | Marxa turca | Mozart
+../../../../musica/Debussy - Clair de lune.mid | Clair de lune | Debussy
+../../../../musica/Satie - Gymnopédie núm. 1.mid | Gymnopédie núm. 1 | Satie
+../../../../musica/Satie - Gnossienne núm. 1.mid | Gnossienne núm. 1 | Satie
+../../../../musica/Albéniz - Asturias.mid | Asturias | Albéniz
+../../../../musica/Scott Joplin - The Entertainer.mid | The Entertainer | Scott Joplin
+../../../../musica/Tradicionals - Greensleeves.mid | Greensleeves | Tradicional

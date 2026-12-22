@@ -1,4 +1,5 @@
 # a song's notes fall onto the keyboard while it plays (Play and Sound): all of them, or a part (KNOB 2) on the keys' lights
+songs 8
 wait 1500
 tap EDIT
 turn SELECT 7

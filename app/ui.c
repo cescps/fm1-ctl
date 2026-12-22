@@ -405,11 +405,15 @@ static int roll_channel(uint32_t part)   /* -1: all of them */
             return ch;
     return -1;
 }
-/* the built-in songs: the one chosen (kept in the settings), and playing it */
+/* the songs kept: the one chosen (saved with the settings), and playing it */
 static uint32_t song_sel(void) { return proj.song < song_count() ? proj.song : 0u; }
 static void song_start(uint32_t n, uint32_t ms)
 {
     ui.song_t = 0;
+    if (!st_n) {
+        say("CAP CANÇÓ", "DESADA");
+        return;
+    }
     if (proj.sound == SOUND_OFF) {
         say("EL SO ÉS APAGAT", 0);
         return;
@@ -734,7 +738,7 @@ static void knob_range(int k, int *lo, int *hi)
     case K_SEQCH: *hi = 15; break;
     case K_GLOW: *hi = 2; break;
     case K_PART: *hi = (int)roll_parts(); break;
-    case K_SONG: *lo = on_store() && st_n ? (int)SONGS : 0; *hi = (int)song_count() - 1; break;
+    case K_SONG: *hi = st_n ? (int)st_n - 1 : 0; break;
     case K_NOTE: case K_VAL0: case K_VAL1: case K_VAL2: case K_VAL3: *hi = 127; break;
     default: *hi = 119; break;           /* controller numbers, MASTER */
     }
@@ -767,7 +771,6 @@ static void knob_name(int k, char *b)
 static void knob_text(int k, char *b)
 {
     int v = knob_get(k);
-    uint32_t lo;
     switch (k) {
     case K_ROOT: put_s(b, NOTE_NAME[v]); break;
     case K_SCALE: put_s(b, (sp_en ? SCALE_NAME_EN : SCALE_NAME)[v]); break;
@@ -790,8 +793,10 @@ static void knob_text(int k, char *b)
             put_s(b, TR("Tot", "All"));
         break;
     case K_SONG:
-        lo = on_store() ? SONGS : 0u;
-        put_u(put_s(put_u(b, (uint32_t)v + 1u - lo), TR("/", " of ")), song_count() - lo);
+        if (st_n)
+            put_u(put_s(put_u(b, (uint32_t)v + 1u), TR("/", " of ")), st_n);
+        else
+            put_s(b, TR("Cap", "None"));
         break;
     case K_GLOW: put_s(b, (sp_en ? GLOW_NAME_EN : GLOW_NAME)[v]); break;
     case K_SOUND: put_s(b, v ? TR("Sí", "On") : TR("No", "Off")); break;
@@ -975,26 +980,34 @@ static void bank_to(int b)                     /* the knob bank, with a word on 
 static int song_drop(uint32_t n)
 {
     int rc;
-    if (n < SONGS)
-        return ST_E_BAD;
     if (song.on)
         song_stop();
     ui.song_t = 0;
-    rc = store_drop(n - SONGS);
+    rc = store_drop(n);
     if (!rc && proj.song > n)
         proj.song--;
-    if (!rc && proj.song >= song_count())
-        proj.song = (uint8_t)(song_count() - 1u);
+    if (!rc && proj.song >= st_n)
+        proj.song = (uint8_t)(st_n ? st_n - 1u : 0u);
     if (!rc)
         mark_dirty();
     return rc;
 }
-static void store_page(int on)                 /* Storage chooses among the kept songs only */
+static int song_order(const uint8_t *to, uint32_t n)   /* the songs in another order: the one chosen stays chosen */
+{
+    uint32_t i, was = song_sel();
+    int rc = store_order(to, n);
+    for (i = 0; !rc && i < n; i++)
+        if (to[i] == was) {
+            proj.song = (uint8_t)i;
+            mark_dirty();
+            break;
+        }
+    return rc;
+}
+static void store_page(int on)
 {
     ui.store_pg = (uint8_t)on;
     ui.touched = -1;
-    if (on && st_n && song_sel() < SONGS && !song.on)
-        proj.song = SONGS;
 }
 static void button_down(int b)
 {
@@ -1026,14 +1039,7 @@ static void button_down(int b)
     }
 #endif
     case B_PLAY:
-        if (on_store() && !song.on && song_sel() < SONGS) {   /* Storage: a kept song, if any */
-            if (!st_n) {
-                say("CAP CANÇÓ", "DESADA");
-                break;
-            }
-            proj.song = SONGS;
-        }
-        if (song.on || (ui.view == V_SOUND && !ui.playing)) {   /* the Sound page: the built-in song */
+        if (song.on || (ui.view == V_SOUND && !ui.playing)) {   /* the Sound page: the song */
             ui.song_t = 0;
             if (song.on) {
                 song_stop();
@@ -1394,14 +1400,14 @@ static void input(void)
         } else if (ui.view == V_SETUP && ui.setup_pg + d >= 0 && ui.setup_pg + d < SETUP_PAGES) {
             ui.setup_pg = (uint8_t)(ui.setup_pg + d);
             ui.touched = -1;
-        } else if (ui.view == V_SOUND && (!ui.store_pg || st_n)) {   /* the song */
+        } else if (ui.view == V_SOUND && st_n) {   /* the song */
             knob_set(K_SONG, knob_get(K_SONG) + d);
             ui.touched = 3;
             ui.touch_until = plat_ms() + 1200u;
             ui.act_t = plat_ms();
         }
     }
-    if (on_store() && st_n && song_sel() >= SONGS && (btn >> B_SAVE & 1u) && !ui.save_long &&
+    if (on_store() && st_n && (btn >> B_SAVE & 1u) && !ui.save_long &&
         plat_ms() - ui.save_t >= SAVE_HOLD_MS) {  /* SAVE held on Storage: the song goes */
         ui.save_long = 1;
         if (song_drop(song_sel()) == ST_OK)
@@ -2062,13 +2068,17 @@ static void draw_setup(void)                     /* the settings below; what the
 
 static char *put_time(char *b, uint32_t s) { return put_u(put_s(put_u(b, s / 60u), s % 60u < 10u ? ":0" : ":"), s % 60u); }
 
+static void no_songs(void)
+{
+    cv_text(16, 54, &FONT_B, "Encara no hi ha cançons", K_TEXT);
+    cv_text(16, 76, &FONT_XS, "Desa-n'hi des de la web fm.f.cat", K_DIM);
+}
 static void draw_sound(void)                     /* the onboard GM synth: what it plays, and the songs */
 {
     char t[40];
     uint32_t p = gm_program[proj.chan], n = song_sel(), s = song.on ? song.ms / 1000u : 0u, all;
     song_t g;
-    song_get(n, &g);
-    all = g.ms / 1000u;
+    all = song_get(n, &g) ? g.ms / 1000u : 0u;
     if (proj.sound == SOUND_OFF) {
         cv_text(12, 2, &FONT_B, "No", K_TEXT);
         cv_text(12, 24, &FONT_XS, "El POM 1 engega els sons GM interns.", K_DIM);
@@ -2084,6 +2094,10 @@ static void draw_sound(void)                     /* the onboard GM synth: what i
     text_r(228, 21, &FONT_XS, t, K_DIM);
     /* the song: its title and artist, how far it is; PLAY starts it */
     cv_round(6, 42, 228, 74, 6, K_PANEL);
+    if (!st_n) {
+        no_songs();
+        return;
+    }
     if (song.on)
         cv_round(16, 54, 10, 10, 2, K_HOT);
     else
@@ -2208,7 +2222,7 @@ static void draw_store(void)
     char t[40];
     uint32_t i, n = song_sel(), del = save_held(), s = song.on ? song.ms / 1000u : 0u;
     song_t g;
-    put_s(put_u(put_s(put_u(t, st_n), st_n == 1u ? " desada + " : " desades + "), SONGS), " de fàbrica");
+    put_s(put_u(t, st_n), st_n == 1u ? " cançó" : " cançons");
     cv_text(6, 5, &FONT_XS, t, K_TEXT);
     put_s(put_u(t, store_free(0) * ST_SEC / 1024u), " KB lliures");
     text_r(234, 5, &FONT_XS, t, K_DIM);
@@ -2216,19 +2230,17 @@ static void draw_store(void)
     for (i = 0; i < st_n; i++) {
         uint32_t k;
         int32_t a, b;
-        song_get(SONGS + i, &g);
+        song_get(i, &g);
         k = st_secs(g.n);
         a = 6 + (int32_t)(st_at[i] * 228u / ST_SECS);
         b = 6 + (int32_t)((st_at[i] + k) * 228u / ST_SECS) - 1;
-        cv_rect(a, 21, b - a < 2 ? 2 : b - a, 11, SONGS + i == n ? K_HOT : K_COOL);
+        cv_rect(a, 21, b - a < 2 ? 2 : b - a, 11, i == n ? K_HOT : K_COOL);
     }
     cv_round(6, 42, 228, 74, 6, K_PANEL);
-    if (n < SONGS) {
-        cv_text(16, 54, &FONT_B, st_n ? "Tria'n una amb SELECT" : "Encara no n'hi ha cap", K_TEXT);
-        cv_text(16, 76, &FONT_XS, "Desa-n'hi des de la web fm.f.cat", K_DIM);
+    if (!song_get(n, &g)) {
+        no_songs();
         return;
     }
-    song_get(n, &g);
     if (song.on)
         cv_round(16, 54, 10, 10, 2, K_HOT);
     else

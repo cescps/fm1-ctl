@@ -8,8 +8,8 @@ sysex f0 7d 46 4d 07 00 01 59 15 77 7a 63 2d 39 6d 76 19 2f 63 5f 75 1e 71 09 34
 wait 60
 sysex f0 7d 46 4d 08 06 48 7b 31 24 f7
 wait 60
-expect_sysex F0 7D 46 4D 08 00 00 16 F7
-sysex F0 7D 46 4D 02 16 F7
+expect_sysex F0 7D 46 4D 08 00 00 00 F7
+sysex F0 7D 46 4D 02 00 F7
 wait 50
 sysex_out
 sysex f0 7d 46 4d 06 00 04 27 00 05 51 58 50 72 6f 76 61 20 01 43 01 29 00 41 72 74 69 73 74 61 f7
@@ -20,28 +20,28 @@ sysex f0 7d 46 4d 07 00 01 59 15 77 7a 63 2d 39 6d 76 19 2f 63 5f 75 1e 71 09 34
 wait 60
 sysex f0 7d 46 4d 08 06 48 7b 31 24 f7
 wait 60
-expect_sysex F0 7D 46 4D 08 00 00 17 F7
-sysex F0 7D 46 4D 03 17 F7
+expect_sysex F0 7D 46 4D 08 00 00 01 F7
+sysex F0 7D 46 4D 03 01 F7
 wait 1500
 expect song 1
-expect song_n 23
+expect song_n 1
 expect song_ok 1
 shot kept.png
 sysex F0 7D 46 4D 04 F7
 wait 1500
 reboot
 wait 2000
-sysex F0 7D 46 4D 03 16 F7
+sysex F0 7D 46 4D 03 00 F7
 wait 500
-expect song_n 22
+expect song_n 0
 expect song 1
-sysex F0 7D 46 4D 09 16 F7
+sysex F0 7D 46 4D 09 00 F7
 wait 100
-expect_sysex F0 7D 46 4D 09 00 00 16 F7
+expect_sysex F0 7D 46 4D 09 00 00 00 F7
 expect song 0
-sysex F0 7D 46 4D 03 17 F7
+sysex F0 7D 46 4D 03 01 F7
 wait 100
 expect song 0
-sysex F0 7D 46 4D 03 16 F7
+sysex F0 7D 46 4D 03 00 F7
 wait 300
 expect song 1

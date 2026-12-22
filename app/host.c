@@ -136,6 +136,7 @@ int app_expect(const char *what, int *got)
 #if PLAT_SMK37
 static void run_ms(uint32_t ms);
 #endif
+#include "../tests/host/song_data.h"
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     (void)a, (void)b, (void)c, (void)d;
@@ -146,6 +147,14 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         return 1;
     }
 #endif
+    if (!strcmp(cmd, "songs")) {         /* songs N: the first N of the tests' songs, kept as the web page would */
+        int i;
+        for (i = 0; i < atoi(a) && i < SONGS; i++)
+            if (store_begin(SONG[i].n, SONG[i].ms, SONG[i].title, SONG[i].artist) || store_data(0, SONG[i].z, SONG[i].n) ||
+                store_end(st_crc(SONG[i].z, SONG[i].n)))
+                return 0;
+        return 1;
+    }
     if (!strcmp(cmd, "fixed")) {         /* the keys at the fixed velocity, no aftertouch */
         proj.touch = 0;
         proj.at_mode = AT_OFF;

@@ -1,5 +1,6 @@
 # the built-in songs: on the Sound page SELECT (and KNOB 4) chooses one and PLAY starts it, on its own 16 channels (the
 # keys keep their sound); PLAY again, or REC (panic), stops it. PLAY elsewhere still starts the sequencer.
+songs 6
 tap EDIT
 expect view 4
 expect song 0
