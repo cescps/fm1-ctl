@@ -86,6 +86,8 @@ enum { KM_NONE, KM_NOTES, KM_ARP };    /* what a held key did: sent notes, gave 
 static struct {
     uint8_t view;
     uint8_t setup_pg;                  /* Setup's pages (SELECT): 0 the settings, 1 Touch, 2 Bluetooth */
+    uint8_t part;                      /* a song's part to follow: 0 all of it, else the n-th channel it uses */
+    uint32_t lit, soon;                /* the keys the song plays now, and the ones it is about to */
     uint8_t store_pg;                  /* Sound's second page (EDIT again): the kept songs, and room for more */
     uint8_t last_vel;                  /* the last note's velocity from the keys (Touch shows it) */
     uint8_t track;                     /* the sequencer track the Sequencer page edits */
@@ -385,6 +387,24 @@ static void smk_pads_off(void)
 }
 #endif
 
+/* the parts of the song that plays: its channels in order, without the drums; part 1.. -> channel */
+static uint32_t roll_parts(void)
+{
+    uint32_t m = song.on ? roll.chans : 0u, n = 0;
+    for (; m; m &= m - 1u)
+        n++;
+    return n;
+}
+static int roll_channel(uint32_t part)   /* -1: all of them */
+{
+    int ch;
+    if (!part || part > roll_parts())
+        return -1;
+    for (ch = 0; ch < (int)GM_NCH; ch++)
+        if ((roll.chans >> ch & 1u) && !--part)
+            return ch;
+    return -1;
+}
 /* the built-in songs: the one chosen (kept in the settings), and playing it */
 static uint32_t song_sel(void) { return proj.song < song_count() ? proj.song : 0u; }
 static void song_start(uint32_t n)
@@ -394,6 +414,8 @@ static void song_start(uint32_t n)
         say("EL SO ÉS APAGAT", 0);
         return;
     }
+    if (proj.song != n)
+        ui.part = 0;
     proj.song = (uint8_t)n;
     song_play(n);
 }
@@ -578,7 +600,7 @@ static uint32_t edge_vel(uint32_t k)
 /* what a knob edits: one of these */
 enum { K_VAL0, K_VAL1, K_VAL2, K_VAL3, K_CC0, K_CC1, K_CC2, K_CC3, K_ROOT, K_SCALE, K_VEL, K_HUMAN,
        K_AMODE, K_ARATE, K_AOCT, K_ARP, K_STEPS, K_HITS, K_ROT, K_NOTE, K_CLOCK, K_SEQCH, K_MASTER, K_GLOW,
-       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT, K_SONG,
+       K_TEMPO, K_SOUND, K_SNDIN, K_TOUCH, K_CURVE, K_ATM, K_ATS, K_DEV, K_BT, K_SONG, K_PART,
        K_EXTRA_VAL0, K_EXTRA_VAL1, K_EXTRA_VAL2, K_EXTRA_VAL3,
        K_EXTRA_CC0, K_EXTRA_CC1, K_EXTRA_CC2, K_EXTRA_CC3, K_NONE };
 static const uint8_t VIEW_KNOB[NVIEWS][4] = {
@@ -631,6 +653,8 @@ static int view_knob(int i)
         return i == 0 && (proj.ble_off || plat_ble_state() != BLE_READY) ? K_NONE : BT_KNOB[i];
     if (ui.view == V_SETUP && ui.setup_pg)
         return TOUCH_KNOB[i];
+    if (ui.view == V_SOUND && song.on && i == 1)
+        return K_PART;
     if (on_store())
         return i == 3 && st_n ? K_SONG : i == 2 ? VIEW_KNOB[V_SOUND][2] : K_NONE;
     return VIEW_KNOB[ui.view][i];
@@ -678,6 +702,7 @@ static int knob_get(int k)
     case K_DEV: return btdev_pick();
     case K_BT: return !proj.ble_off;
     case K_SONG: return (int)song_sel();
+    case K_PART: return ui.part <= roll_parts() ? ui.part : 0;
     default: return 0;
     }
 }
@@ -708,6 +733,7 @@ static void knob_range(int k, int *lo, int *hi)
     case K_CLOCK: *hi = NCLK - 1; break;
     case K_SEQCH: *hi = 15; break;
     case K_GLOW: *hi = 2; break;
+    case K_PART: *hi = (int)roll_parts(); break;
     case K_SONG: *lo = on_store() && st_n ? (int)SONGS : 0; *hi = (int)song_count() - 1; break;
     case K_NOTE: case K_VAL0: case K_VAL1: case K_VAL2: case K_VAL3: *hi = 127; break;
     default: *hi = 119; break;           /* controller numbers, MASTER */
@@ -718,11 +744,11 @@ static void knob_name(int k, char *b)
     static const char *const N_EN[] = {"Root", "Scale", "Velocity", "Humanize", "Mode", "Rate", "Octaves", "Arp",
                                     "Steps", "Hits", "Rotate", "Note", "Clock", "Seq ch", "MASTER", "Glow",
                                     "Tempo", "Sound", "MIDI in", "Velocity", "Curve", "Aftertouch", "AT sens", "Device",
-                                    "Bluetooth", "Song"};
+                                    "Bluetooth", "Song", "Part"};
     static const char *const N[] = {"Tònica", "Escala", "Velocitat", "Humanitza", "Mode", "Ritme", "Octaves", "Arp",
                                     "Passos", "Cops", "Gira", "Nota", "Rellotge", "Canal seq", "MASTER", "Llum",
                                     "Tempo", "So", "MIDI in", "Velocitat", "Corba", "Aftertouch", "Sens. AT", "Aparell",
-                                    "Bluetooth", "Cançó"};
+                                    "Bluetooth", "Cançó", "Segueix"};
     if (k <= K_VAL3)
         put_u(put_s(b, "CC "), proj.cc[proj.bank][k - K_VAL0]);
     else if (k <= K_CC3)
@@ -756,6 +782,12 @@ static void knob_text(int k, char *b)
             put_u(put_s(b, "CC "), (uint32_t)v);
         else
             put_u(b, vol_pct());
+        break;
+    case K_PART:
+        if (v)
+            put_u(put_s(put_u(b, (uint32_t)v), TR("/", " of ")), roll_parts());
+        else
+            put_s(b, TR("Tot", "All"));
         break;
     case K_SONG:
         lo = on_store() ? SONGS : 0u;
@@ -871,6 +903,7 @@ static void knob_set(int k, int v)
         case K_ATM: at_off(); proj.at_mode = (uint8_t)v; touch_apply(); break;
         case K_CURVE: proj.vel_curve = (int8_t)v; touch_apply(); break;
         case K_ATS: proj.at_sens = (int8_t)v; break;
+        case K_PART: ui.part = (uint8_t)v; return;   /* (what is shown, not a setting) */
         case K_SONG:                             /* the one playing changes once the choice settles */
             proj.song = (uint8_t)v;
             if (song.on)
@@ -1692,7 +1725,46 @@ static int key_heard(int k)
 {
     uint8_t q[3];
     int n = key_notes(k, q);
-    return n && (ui.heard[q[0] >> 5] >> (q[0] & 31) & 1u);
+    return (ui.lit >> k & 1u) || (n && (ui.heard[q[0] >> 5] >> (q[0] & 31) & 1u));
+}
+/* the key that plays this note, or its octave nearest to it (with a scale: the white keys); -1 none */
+static int roll_key(uint32_t note)
+{
+    int k, best = -1, far = 999;
+    uint8_t q[3];
+    for (k = 0; k < NKEYS; k++) {
+        int d;
+        if ((proj.scale && key_white(k) < 0) || !key_notes(k, q) || (q[0] + 120u - note) % 12u)
+            continue;
+        d = (int)q[0] - (int)note;
+        d = d < 0 ? -d : d;
+        if (d < far) {
+            far = d;
+            best = k;
+        }
+    }
+    return best;
+}
+/* every frame: read ahead, and which keys the song plays now (lit) and in the next moment (soon: a part followed) */
+static void roll_frame(void)
+{
+    uint32_t now, i;
+    int only = roll_channel(ui.part);
+    roll_ahead();
+    ui.lit = ui.soon = 0;
+    if (!song.on || ui.view == V_SEQ)
+        return;
+    now = song.ms / SONG_TICK_MS;
+    for (i = 0; i < roll.n; i++) {
+        const roll_note_t *r = &roll_q[i];
+        int k;
+        if (r->ch == 9u || (only >= 0 && r->ch != only) || r->t > now + 500u / SONG_TICK_MS || (k = roll_key(r->note)) < 0)
+            continue;
+        if (r->t > now)
+            ui.soon |= only >= 0 ? 1u << k : 0u;
+        else if (r->t + r->dur > now + 8u || r->dur < 12u)   /* dark for a moment before the same key again */
+            ui.lit |= 1u << k;
+    }
 }
 static int key_root(int k)
 {
@@ -2027,6 +2099,102 @@ static void draw_sound(void)                     /* the onboard GM synth: what i
     text_r(224, 97, &FONT_XS, t, K_DIM);
 }
 
+/* a song playing, on Play and Sound: its notes fall onto the keyboard and sound where they touch it. All of it: a long
+ * keyboard, a colour per part. One part (KNOB 2): the FM-1's own keys, to play along (each note at its nearest octave) */
+#define ROLL_Y 18
+#define ROLL_H 64
+#define ROLL_LO 29                       /* the long keyboard: F1.. six octaves */
+#define ROLL_KEYS 72
+static uint16_t roll_color(uint32_t ch)
+{
+    static const uint16_t C[7] = {K_HOT, K_COOL, RGB(46, 139, 120), RGB(94, 114, 196), RGB(160, 88, 150), RGB(120, 160, 70), RGB(90, 160, 190)};
+    uint32_t i, n = 0;
+    for (i = 0; i < ch; i++)
+        n += roll.chans >> i & 1u;
+    return C[n % 7u];
+}
+static void roll_place(uint32_t note, int only, int32_t *x, int32_t *w)
+{
+    if (only >= 0) {
+        int k = roll_key(note), i = key_white(k);
+        if (i >= 0) {
+            *x = 4 + i * 14;
+            *w = 13;
+        } else {
+            for (i = 0; i < 15 && WHITE_K[i] + 1 != k; i++)
+                ;
+            *x = 4 + i * 14 + 9;
+            *w = 9;
+        }
+        return;
+    }
+    while (note < ROLL_LO)
+        note += 12;
+    while (note >= ROLL_LO + ROLL_KEYS)
+        note -= 12;
+    *x = (int32_t)(note - ROLL_LO) * 10 / 3;
+    *w = 4;
+}
+static void draw_roll(void)
+{
+    char t[24];
+    song_t g;
+    uint32_t now = song.ms, i, pass, on[4] = {0};
+    int only = roll_channel(ui.part);
+    int32_t x, w;
+    if (!song_get(song.n, &g))
+        return;
+    x = cv_text(6, 1, &FONT_S, only >= 0 ? GM_NAME(roll.prog[only]) : g.title, only >= 0 ? roll_color((uint32_t)only) : K_TEXT);
+    (void)x;
+    put_time(t, now / 1000u);
+    cv_rect(196, 0, 44, ROLL_Y - 2, K_BG);
+    text_r(234, 1, &FONT_S, t, K_DIM);
+    cv_rect(0, ROLL_Y, 240, ROLL_H, K_PANEL);
+    if (only >= 0)
+        for (i = 0; i < 16; i += 1)
+            cv_rect(3 + (int32_t)i * 14, ROLL_Y, 1, ROLL_H, K_LINE);
+    else
+        for (i = 0; i < ROLL_KEYS; i += 12)      /* the Cs */
+            cv_rect((int32_t)(i + 7u) * 10 / 3, ROLL_Y, 1, ROLL_H, K_LINE);
+    for (pass = 0; pass < 2; pass++)     /* the long ones first */
+        for (i = 0; i < roll.n; i++) {
+            const roll_note_t *r = &roll_q[i];
+            int32_t a = (int32_t)(r->t * SONG_TICK_MS) - (int32_t)now, b = a + (int32_t)r->dur * (int32_t)SONG_TICK_MS, y0, y1;
+            uint32_t note = r->note;
+            if (r->ch == 9u || (only >= 0 && r->ch != only) || (r->dur > 150u) != !pass || b < 0)
+                continue;
+            y1 = a <= 0 ? ROLL_H : ROLL_H - a * ROLL_H / 2000;
+            y0 = ROLL_H - b * ROLL_H / 2000;
+            if (y1 <= 0)
+                continue;
+            y0 = y0 < 0 ? 0 : y0 > y1 - 3 ? (y1 < 3 ? 0 : y1 - 3) : y0;
+            roll_place(note, only, &x, &w);
+            cv_rect(x, ROLL_Y + y0, w, y1 - y0 > 4 ? y1 - y0 - 1 : y1 - y0, roll_color(r->ch));
+            if (a <= 0) {
+                while (note < ROLL_LO)
+                    note += 12;
+                while (note >= ROLL_LO + ROLL_KEYS)
+                    note -= 12;
+                on[(note - ROLL_LO) >> 5] |= 1u << ((note - ROLL_LO) & 31u);
+            }
+        }
+    cv_rect(0, ROLL_Y + ROLL_H, 240, 2, K_HOT);
+    if (only >= 0) {
+        draw_keys(ROLL_Y + ROLL_H + 3, 34);
+        return;
+    }
+    for (i = 0; i < ROLL_KEYS; i++) {    /* the long keyboard */
+        uint32_t c = (i + ROLL_LO) % 12u, black = c == 1u || c == 3u || c == 6u || c == 8u || c == 10u, lit = on[i >> 5] >> (i & 31u) & 1u;
+        x = (int32_t)i * 10 / 3;
+        w = (int32_t)(i + 1u) * 10 / 3 - x;
+        cv_rect(x, ROLL_Y + ROLL_H + 3, w, 34, lit ? K_HOT : K_KEYW);
+        if (black)
+            cv_rect(x, ROLL_Y + ROLL_H + 3, w, 20, lit ? K_HOT : K_KEYB);
+        if (c == 0u || c == 5u)
+            cv_rect(x, ROLL_Y + ROLL_H + 3, 1, 34, K_LINE);
+    }
+}
+
 /* Storage: the flash for songs as a bar, a piece per kept song (the chosen one bright), and that song */
 static uint32_t save_held(void)          /* SAVE held here: how far to deleting, 0..208 */
 {
@@ -2078,6 +2246,7 @@ static void draw_store(void)
     text_r(224, 97, &FONT_XS, t, K_DIM);
 }
 
+static int on_roll(void) { return song.on && (ui.view == V_PLAY || (ui.view == V_SOUND && !ui.store_pg)); }
 static void draw_main(void)
 {
     uint32_t h = hash(2166136261u, ui.view), p;
@@ -2104,6 +2273,8 @@ static void draw_main(void)
     if (ui.view == V_SOUND)
         h = hash(hash(hash(h, (song.on ? 1u + song.ms / 1000u : 0u) | song_sel() << 16 | st_gen << 24), gm_voices | proj.sound << 8 | proj.in_mute << 12 | (uint32_t)gm_program[proj.chan] << 16),
                  plat_cpu_pct());
+    if (on_roll())
+        h = hash(h, plat_ms() / 30u);
     if (on_store())
         h = hash(h, 1u | save_held() << 8 | (uint32_t)st_n << 20);
     if (ui.view == V_SETUP && ui.setup_pg == 2) {
@@ -2127,11 +2298,11 @@ static void draw_main(void)
     ui.sig[1] = h;
     cv_begin(240, MAIN_H, K_BG);
     switch (ui.view) {
-    case V_PLAY: draw_play(); break;
+    case V_PLAY: on_roll() ? draw_roll() : draw_play(); break;
     case V_SCALE: draw_scale(); break;
     case V_ARP: draw_arp(); break;
     case V_SEQ: draw_seq(); break;
-    case V_SOUND: on_store() ? draw_store() : draw_sound(); break;
+    case V_SOUND: on_roll() ? draw_roll() : on_store() ? draw_store() : draw_sound(); break;
     default: draw_setup(); break;
     }
     cv_blit(0, MAIN_Y);
@@ -2232,7 +2403,7 @@ static void footer_text(const char **a, const char **b, const char **c)
                 *b = "FM.F.CAT: DESA-N'HI";
             break;
         }
-        *a = PLAT_SMK37 ? "PATCH: SO" : "PRESETS: SO"; *b = song.on ? "PLAY: ATURA" : "PLAY: TOCA"; *c = "EDIT: ESPAI"; break;
+        *a = PLAT_SMK37 ? "PATCH: SO" : "PRESETS: SO"; *b = song.on ? "PLAY: ATURA" : "PLAY: TOCA"; *c = song.on ? "POM 2: SEGUEIX UNA VEU" : "EDIT: ESPAI"; if (song.on) { *a = *b; *b = *c; *c = 0; } break;
     default:
         if (ui.setup_pg == 2) {
             *a = PLAT_SMK37 ? "< >: AJUSTOS" : "SELECT: AJUSTOS";
@@ -2379,7 +2550,7 @@ static void leds(void)
         for (i = 0; i < NKEYS; i++) {
             if ((ui.keys >> i & 1u) || key_heard((int)i))
                 k |= 1u << i;
-            else if (key_root((int)i))
+            else if (key_root((int)i) || (ui.soon >> i & 1u))
                 dk |= 1u << i;
         }
     }
@@ -3051,6 +3222,7 @@ void ui_frame(void)
     autosave();
     if (ui.song_t && (int32_t)(plat_ms() - ui.song_t) >= 0)
         song_start(song_sel());
+    roll_frame();
     draw_header();
     plat_yield();
     draw_main();

@@ -78,6 +78,7 @@ void app_frame(void)
 {
     ui_frame();
     link_tick();
+    lk_roll();
 }
 void app_input_only(void) { ui_input_only(); }
 void app_say(const char *a, const char *b) { ui_say(a, b); }

@@ -19,6 +19,25 @@ static struct {
     struct { uint8_t ch, note; uint16_t left; } held[SONG_HELD];
 } song;
 
+/* what comes: the song decoded a second time, ROLL_AHEAD ms before it sounds, by the main loop (roll_ahead, every
+ * frame). The screen draws it (ui.c draw_roll) and the web page gets it (link.c). t, dur: SONG_TICK_MS units */
+#define ROLL_AHEAD 2400u
+#define ROLL_N 224u
+typedef struct { uint32_t t; uint16_t dur; uint8_t ch, note, prog, sent; } roll_note_t;
+#ifdef PLAT_HOST
+static inf_t roll_z;
+static roll_note_t roll_q[ROLL_N];
+#else
+static inf_t roll_z __attribute__((section(".pool")));
+static roll_note_t roll_q[ROLL_N] __attribute__((section(".pool")));
+#endif
+static struct {
+    uint32_t n, t;                       /* notes in roll_q (no order); the next event's time */
+    uint8_t over, gen;                   /* read to the end; a new number every start */
+    uint16_t chans;                      /* channels the song uses, not the drums' */
+    uint8_t prog[GM_NCH];
+} roll;
+
 static void song_silence(void)
 {
     uint32_t ch;
@@ -28,12 +47,12 @@ static void song_silence(void)
         gm_song_midi(0xB0u | ch, 121, 0);
     }
 }
-static uint32_t song_dt(void)
+static uint32_t song_dt(inf_t *z)
 {
     uint32_t v = 0;
     int b;
     do {
-        b = inf_byte(&song_z);
+        b = inf_byte(z);
         if (b < 0)
             return 0;
         v = v << 7 | ((uint32_t)b & 127u);
@@ -49,12 +68,66 @@ static void song_stop(void)
     song.ms = 0;
     plat_unlock(f);
 }
+static void roll_start(const song_t *s)
+{
+    uint32_t i;
+    inf_open(&roll_z, s->z, s->n);
+    roll.n = 0;
+    roll.over = 0;
+    roll.chans = 0;
+    roll.gen = (roll.gen + 1u) & 127u;
+    for (i = 0; i < GM_NCH; i++)
+        roll.prog[i] = 0;
+    roll.t = song_dt(&roll_z);
+}
+static void roll_ahead(void)
+{
+    uint32_t now = song.ms / SONG_TICK_MS, i;
+    if (!song.on) {
+        roll.n = 0;
+        return;
+    }
+    for (i = 0; i < roll.n;)             /* gone by */
+        if (roll_q[i].t + roll_q[i].dur < now)
+            roll_q[i] = roll_q[--roll.n];
+        else
+            i++;
+    while (!roll.over && roll.n < ROLL_N && roll.t <= now + ROLL_AHEAD / SONG_TICK_MS) {
+        int st = inf_byte(&roll_z), a, d;
+        if (st < 0x80 || st == 0xFF || (a = inf_byte(&roll_z)) < 0) {
+            roll.over = 1;
+            return;
+        }
+        if ((st & 0xF0) == 0xC0) {
+            roll.prog[st & 15] = (uint8_t)a;
+            if ((st & 15) != 9)
+                roll.chans |= (uint16_t)(1u << (st & 15));
+        } else {
+            inf_byte(&roll_z);
+            if ((st & 0xF0) == 0x90) {
+                roll_note_t *r = &roll_q[roll.n++];
+                d = inf_byte(&roll_z);
+                r->t = roll.t;
+                r->dur = SONG_DUR[d & 255];
+                r->ch = (uint8_t)(st & 15);
+                r->note = (uint8_t)a;
+                r->prog = roll.prog[r->ch];
+                r->sent = 0;
+                if (r->ch != 9u)
+                    roll.chans |= (uint16_t)(1u << r->ch);
+            }
+        }
+        roll.t += song_dt(&roll_z);
+    }
+}
 static void song_play(uint32_t n)
 {
     song_t s;
     uint32_t f, ch;
     if (!song_get(n, &s))
         return;
+    song.on = 0;
+    roll_start(&s);
     f = plat_lock();
     song_silence();
     for (ch = 0; ch < GM_NCH; ch++) {    /* not the last song's levels */
@@ -64,7 +137,7 @@ static void song_play(uint32_t n)
     song.n = (uint8_t)n;
     song.ms = 0;
     inf_open(&song_z, s.z, s.n);
-    song.wait = song_dt();
+    song.wait = song_dt(&song_z);
     song.on = 1;
     gm_poly_full();
     plat_unlock(f);
@@ -116,7 +189,7 @@ static void song_tick(void)
             song.ms = 0;
             return;
         }
-        song.wait = song_dt();
+        song.wait = song_dt(&song_z);
     }
     song.wait--;
 }

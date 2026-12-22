@@ -47,6 +47,14 @@ int app_expect(const char *what, int *got)
         g = (int)song_sel();
     else if (!strcmp(what, "song_ok"))   /* its data checked so far */
         g = !song_z.bad;
+    else if (!strcmp(what, "part"))      /* the part followed, 0 all */
+        g = knob_get(K_PART);
+    else if (!strcmp(what, "parts"))
+        g = (int)roll_parts();
+    else if (!strcmp(what, "roll"))      /* notes about to sound */
+        g = (int)roll.n;
+    else if (!strcmp(what, "lit"))       /* keys lit by the song */
+        g = __builtin_popcount(ui.lit);
     else if (!strcmp(what, "kept"))      /* the songs kept in the flash */
         g = (int)st_n;
     else if (!strcmp(what, "store_pg"))  /* Sound: 1 = Storage */

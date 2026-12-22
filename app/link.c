@@ -15,10 +15,12 @@
  *                  2 SONG n, length in s (14 bits, high first), title, 0, artist; a kept one: 0, its KB (14)
  *                  5 STATE volume (0..100), MASTER's controller (0: it is the volume), song, playing, how far in
  *                          tenths of a second (14 bits, high first)
+ *                  10 ROLL start, then per note about to sound (2.4 s before): when (21 bits) and how long (14), in 4 ms
+ *                          units, channel, note, program. start: a number per start, also in STATE
  *                  6, 7, 8, 9 the answers: 0 done, else why not (LK_E_*); 7 with its seq, 8 with the song's number
  * Numbers over 7 bits: seven a byte, high first. Text is UTF-8, a byte b over 127 as 1, b & 127. STATE goes out when something in it changes (a song's place twice
  * a second). Nothing is sent while no page listens. */
-enum { LK_HELLO = 1, LK_SONG = 2, LK_PLAY = 3, LK_STOP = 4, LK_STATE = 5, LK_KEEP = 6, LK_DATA = 7, LK_DONE = 8, LK_DROP = 9 };
+enum { LK_HELLO = 1, LK_SONG = 2, LK_PLAY = 3, LK_STOP = 4, LK_STATE = 5, LK_KEEP = 6, LK_DATA = 7, LK_DONE = 8, LK_DROP = 9, LK_ROLL = 10 };
 #define LK_VER 2u
 #define LK_GONE_MS 5000u
 static struct { uint8_t on; uint32_t heard, sent_t, sig; } lk;
@@ -92,7 +94,34 @@ static void link_tick(void)              /* every frame */
     f[n++] = song.on;
     f[n++] = (uint8_t)(at >> 7 & 0x7Fu);
     f[n++] = (uint8_t)(at & 0x7Fu);
+    f[n++] = roll.gen;
+    f[n++] = (uint8_t)(song.on ? song.ms % 100u : 0u);
     lk_send(f, n);
+}
+static void lk_roll(void)                /* the notes read ahead, to the page: 14 a frame */
+{
+    uint8_t f[136];
+    uint32_t n = lk_head(f, LK_ROLL), i, k = 0;
+    if (!lk.on || !song.on)
+        return;
+    f[n++] = roll.gen;
+    for (i = 0; i < roll.n && k < 14u; i++) {
+        roll_note_t *r = &roll_q[i];
+        if (r->sent)
+            continue;
+        r->sent = 1;
+        k++;
+        f[n++] = (uint8_t)(r->t >> 14 & 0x7Fu);
+        f[n++] = (uint8_t)(r->t >> 7 & 0x7Fu);
+        f[n++] = (uint8_t)(r->t & 0x7Fu);
+        f[n++] = (uint8_t)(r->dur >> 7 & 0x7Fu);
+        f[n++] = (uint8_t)(r->dur & 0x7Fu);
+        f[n++] = r->ch;
+        f[n++] = r->note;
+        f[n++] = r->prog;
+    }
+    if (k)
+        lk_send(f, n);
 }
 static uint32_t lk_num(const uint8_t *p, uint32_t k)
 {
