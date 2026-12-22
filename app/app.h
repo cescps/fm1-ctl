@@ -10,6 +10,7 @@
 
 #define APP_NAME "CTL-1"
 #define APP_TAGLINE "A MIDI controller for the FM-1"
+#define APP_BATTERY_RAW                  /* the battery on the top bar, its level with USB plugged too */
 #define APP_BLOCK 256u                   /* the GM synth's block: 5.8 ms at 44.1 kHz */
 /* the store: the settings at 0xFC000 (Felucca's FL_GLOB), the panel calibration at 0xDC000, the Bluetooth stack's
  * syscfg (its address) at 0xDE000 */

@@ -759,8 +759,18 @@ static void knob_name(int k, char *b)
                                     "Passos", "Cops", "Gira", "Nota", "Rellotge", "Canal seq", "MASTER", "Llum",
                                     "Tempo", "So", "MIDI in", "Velocitat", "Corba", "Aftertouch", "Sens. AT", "Aparell",
                                     "Bluetooth", "Cançó", "Segueix"};
-    if (k <= K_VAL3)
-        put_u(put_s(b, "CC "), proj.cc[proj.bank][k - K_VAL0]);
+    if (k <= K_VAL3) {
+        static const struct { uint8_t cc; const char *name; } C[] = {
+            {1, "Modulació"}, {7, "Vol. canal"}, {10, "Panorama"}, {11, "Expressió"}, {64, "Sustain"}, {71, "Ressonàn."}, {72, "Relaxació"},
+            {73, "Atac"}, {74, "Filtre"}, {75, "Decaïm."}, {76, "Vibrato"}, {91, "Reverb"}, {93, "Chorus"}};
+        uint32_t i, n = proj.cc[proj.bank][k - K_VAL0];
+        for (i = 0; !sp_en && i < sizeof C / sizeof C[0]; i++)
+            if (C[i].cc == n) {
+                put_s(b, C[i].name);
+                return;
+            }
+        put_u(put_s(b, "CC "), n);
+    }
     else if (k <= K_CC3)
         put_u(put_s(b, TR("Pom ", "Knob ")), (uint32_t)(k - K_CC0 + 1));
     else if (k >= K_EXTRA_VAL0 && k <= K_EXTRA_VAL3) {
@@ -1662,15 +1672,70 @@ static void speaker_icon(int32_t x, int32_t y, uint32_t waves, uint16_t c)   /* 
         cv_rect(x + 10, y + 1, 1, 7, c);
 }
 
+/* the battery: 0 (empty) .. 3 (full), -1 not read yet; *plugged: USB or a charger powers the FM-1. Plugged, plat_battery
+ * says only that, so the bars come from the raw reading (its thresholds, and 4 past one before a bar moves) */
+static int battery(int *plugged)
+{
+#if PLAT_WEB
+    *plugged = 1;                                /* the FM-1 on a web page: always plugged */
+    return 3;
+#else
+    static const int16_t AT[3] = {531, 561, 591};
+    static int bars = -1;
+    int b = plat_battery();
+    int32_t raw = plat_battery_raw();
+    *plugged = b == 4;
+#if !PLAT_SMK37
+    *plugged |= plat_battery_charging() > 0;
+#endif
+    if (b >= 0 && b < 4)
+        return bars = b;
+    if (!raw)
+        return -1;
+    if (bars < 0)
+        bars = (raw >= AT[0]) + (raw >= AT[1]) + (raw >= AT[2]);
+    while (bars < 3 && raw >= AT[bars] + 4)
+        bars++;
+    while (bars > 0 && raw < AT[bars - 1] - 4)
+        bars--;
+    return bars;
+#endif
+}
+static const char *battery_word(int bars)
+{
+    static const char *const W[4] = {"buida", "baixa", "mitja", "plena"}, *const W_EN[4] = {"empty", "low", "half", "full"};
+    return bars < 0 ? "..." : (sp_en ? W_EN : W)[bars];
+}
+static void battery_icon(int32_t x, int32_t y, int bars, int plugged)   /* 19 x 11: three bars; plugged, a yellow fill and a bolt */
+{
+    static const uint8_t BOLT[9] = {0x04, 0x08, 0x18, 0x3E, 0x0C, 0x08, 0x10, 0x00, 0x00};
+    uint16_t c = !bars && !plugged ? K_HOT : K_TEXT;
+    int32_t i, j;
+    cv_round(x, y, 17, 11, 3, c);
+    cv_round(x + 1, y + 1, 15, 9, 2, K_BG);
+    cv_rect(x + 17, y + 3, 2, 5, c);
+    if (!plugged) {
+        for (i = 0; i < bars; i++)
+            cv_rect(x + 3 + i * 4, y + 3, 3, 5, K_TEXT);
+        return;
+    }
+    cv_rect(x + 2, y + 2, bars > 0 ? bars * 13 / 3 : 1, 7, K_COOL);
+    for (j = 0; j < 9; j++)
+        for (i = 0; i < 7; i++)
+            if (BOLT[j] >> (6 - i) & 1)
+                cv_rect(x + 5 + i, y + 1 + j, 1, 1, K_TEXT);
+}
+
 /* the top bar (X0X's): the page's name, on Play the knob bank in a chip; the channel in the middle, then the volume;
- * Bluetooth, the tempo and the play triangle on the right, a dot while unsaved. A message takes the bar, and MASTER as
+ * Bluetooth, the tempo, the play triangle and the battery on the right (SAVE is lit while unsaved). A message takes the bar, and MASTER as
  * it turns: the bar fills with it. */
 static void draw_header(void)
 {
     char t[24];
     int vol = !PLAT_SMK37 && plat_ms() < ui.vol_until, msg = !vol && plat_ms() < ui.msg_until, bs = plat_ble_state(), bc = plat_ble_linked(), beat = eng_beat_on();
+    int plugged, bars = battery(&plugged);
     int32_t x;
-    uint32_t h = hash(hash(hash(2166136261u, ui.view), (uint32_t)msg | ui.dirty << 1 | (uint32_t)bs << 2 |
+    uint32_t h = hash(hash(hash(2166136261u, ui.view), (uint32_t)msg | (uint32_t)bs << 2 |
                                                            (uint32_t)bc << 4 | ui.playing << 5 | proj.arp_on << 6 |
                                                            (uint32_t)beat << 7 | proj.bank << 8 | (uint32_t)on_store() << 12),
                       proj.chan | (uint32_t)proj.tempo << 8 | (uint32_t)proj.clock << 16);
@@ -1679,6 +1744,7 @@ static void draw_header(void)
         h = hash(hash_s(hash_s(h, ui.msg[0]), ui.msg[1]), ui.msg_until);
     if (bs == BLE_STARTING)
         h = hash(h, ui.frame / 8u);
+    h = hash(h, (uint32_t)(bars + 1) | (uint32_t)plugged << 3);
     if (h == ui.sig[0])
         return;
     ui.sig[0] = h;
@@ -1713,21 +1779,21 @@ static void draw_header(void)
         cv_text(x + 5, vc(&FONT_B, 1, 17), &FONT_B, b, K_TEXT);
     }
     put_u(put_s(t, "CAN "), proj.chan + 1u);
-    text_c(PLAT_SMK37 ? 132 : 112, vc(&FONT_B, 1, 17), &FONT_B, t, K_TEXT);
+    text_r(138, vc(&FONT_B, 1, 17), &FONT_B, t, K_TEXT);
     if (!PLAT_SMK37) {
-        speaker_icon(142, 5, vol_pct() > 60u ? 2 : vol_pct() > 0u, K_DIM);
+        speaker_icon(144, 5, 0, K_DIM);
         put_u(t, vol_pct());
-        cv_text(156, vc(&FONT_S, 1, 17), &FONT_S, t, K_TEXT);
+        cv_text(154, vc(&FONT_S, 1, 17), &FONT_S, t, vol_pct() ? K_TEXT : K_HOT);
     }
     if (proj.clock == CLK_EXT)
         put_s(t, "EXT");
     else
         put_u(t, proj.tempo);
-    x = 212 - text_w(&FONT_S, t);
+    x = 203 - text_w(&FONT_S, t);
     cv_text(x, vc(&FONT_S, 1, 17), &FONT_S, t, proj.clock == CLK_EXT ? K_COOL_D : ui.playing ? K_TEXT : K_DIM);
-    play_icon(217, 4, ui.playing ? (beat ? K_HOT : K_TEXT) : K_LINE);
-    if (ui.dirty)
-        dot(233, 9, 1, K_DIM);
+    play_icon(206, 4, ui.playing ? (beat ? K_HOT : K_TEXT) : K_LINE);
+    if (bars >= 0)
+        battery_icon(219, 4, bars, plugged);
     if (bs != BLE_OFF) {                         /* Bluetooth: connected, waiting, starting (blinks), failed */
         uint16_t c = bc ? K_COOL : bs == BLE_FAILED ? K_HOT_T : bs == BLE_READY ? K_COOL_T :
                      (ui.frame / 8u) & 1u ? K_COOL : K_COOL_T;
@@ -1793,16 +1859,16 @@ static int key_root(int k)
 static void draw_keys(int32_t y0, int32_t h)
 {
     int i, k;
-    cv_round(3, y0 - 1, 16 * 14 + 1, h + 2, 3, K_LINE);
+    cv_round(7, y0 - 1, 16 * 14 + 1, h + 2, 3, K_LINE);
     for (i = 0; i < 16; i++) {
-        int32_t x = 4 + i * 14;
+        int32_t x = 8 + i * 14;
         k = WHITE_K[i];
         cv_round(x, y0, 13, h, 2, ui.keys >> k & 1u ? K_HOT : key_heard(k) ? K_COOL_T : K_KEYW);
         if (key_root(k))
             cv_round(x + 4, y0 + h - 9, 5, 5, 2, K_HOT);
     }
     for (i = 0; i < 15; i++) {           /* a black key after each white one that has one */
-        int32_t x = 4 + i * 14 + 9;
+        int32_t x = 8 + i * 14 + 9;
         k = WHITE_K[i] + 1;
         if (WHITE_K[i + 1] != k + 1)
             continue;
@@ -1813,6 +1879,21 @@ static void draw_keys(int32_t y0, int32_t h)
 static void draw_ports(int32_t y0)
 {
     int p, slot = 0;
+    if (!FM1B_BLE && !PLAT_SMK37) {              /* USB and TRS, half the width each; a light for what comes in, one for out */
+        for (p = 0; p < 2; p++) {
+            int port = p ? PORT_TRS : PORT_USB;
+            int32_t x = 8 + p * 114;
+            cv_round(x, y0, 110, 24, 6, K_PANEL);
+            cv_text(x + 8, vc(&FONT_S, y0, 24), &FONT_S, PORT_NAME[port], K_TEXT);
+            cv_round(x + 36, y0 + 8, 8, 8, 4, lit(port, 0) ? K_COOL : K_LINE);
+            cv_text(x + 46, vc(&FONT_XS, y0, 24), &FONT_XS, "entra", K_DIM);
+            if (p)
+                continue;                        /* (the TRS jack only receives) */
+            cv_round(x + 78, y0 + 8, 8, 8, 4, lit(port, 1) ? K_HOT : K_LINE);
+            cv_text(x + 88, vc(&FONT_XS, y0, 24), &FONT_XS, "surt", K_DIM);
+        }
+        return;
+    }
     for (p = 0; p < NPORTS; p++) {
         int32_t x = 8 + slot * 78;
         if (!FM1B_BLE && p == PORT_BLE)
@@ -1838,9 +1919,9 @@ static void draw_ports(int32_t y0)
 
 static void draw_play(void)
 {
-    cv_text(12, 4, &FONT_B, ui.last[0] ? ui.last : "Toca una tecla", ui.last[0] ? K_TEXT : K_DIM);
+    cv_text(8, 5, &FONT_B, ui.last[0] ? ui.last : "Toca una tecla", ui.last[0] ? K_TEXT : K_DIM);
     draw_keys(32, 46);
-    draw_ports(86);
+    draw_ports(90);
 }
 
 static void draw_scale(void)
@@ -1848,23 +1929,23 @@ static void draw_scale(void)
     char t[40], *b;
     int i, len = SCALE_LEN[proj.scale];
     if (!proj.scale) {
-        cv_text(12, 2, &FONT_B, "Cromàtica", K_TEXT);
-        cv_text(12, 26, &FONT_XS, "Les tecles com un teclat, totes les notes.", K_DIM);
-        cv_text(12, 42, &FONT_XS, "El POM 2 tria una escala.", K_DIM);
+        cv_text(8, 3, &FONT_B, "Cromàtica", K_TEXT);
+        cv_text(8, 26, &FONT_XS, "Les tecles com un teclat, totes les notes.", K_DIM);
+        cv_text(8, 42, &FONT_XS, "El POM 2 tria una escala.", K_DIM);
         draw_keys(70, 46);
         return;
     }
     b = put_s(t, NOTE_NAME[proj.root]);
     put_s(put_s(b, " "), (sp_en ? SCALE_NAME_EN : SCALE_NAME)[proj.scale]);
-    cv_text(12, 2, &FONT_B, t, K_TEXT);
+    cv_text(8, 3, &FONT_B, t, K_TEXT);
     b = t;
     for (i = 0; i < len; i++) {
         if (i)
             b = put_s(b, " ");
         b = put_s(b, NOTE_NAME[(proj.root + SCALE_IV[proj.scale][i]) % 12]);
     }
-    cv_text(12, 22, &FONT_S, t, K_COOL_D);
-    cv_text(12, 42, &FONT_XS, "Blanques: l'escala. Negres: els seus acords.", K_DIM);
+    cv_text(8, 22, &FONT_S, t, K_COOL_D);
+    cv_text(8, 42, &FONT_XS, "Blanques: l'escala. Negres: els seus acords.", K_DIM);
     draw_keys(70, 46);
 }
 
@@ -1873,25 +1954,25 @@ static void draw_arp(void)
     char t[40], *b;
     uint8_t pool[16];
     int n = eng_pool(pool), i, on = eng_arp_note();
-    cv_text(12, 2, &FONT_B, proj.arp_on ? "Arp en marxa" : "Arp aturat", proj.arp_on ? K_HOT : K_TEXT);
+    cv_text(8, 3, &FONT_B, proj.arp_on ? "Arp en marxa" : "Arp aturat", proj.arp_on ? K_HOT : K_TEXT);
     b = put_s(t, (sp_en ? ARP_NAME_EN : ARP_NAME)[proj.arp_mode]);
     b = put_s(put_s(b, "  "), RATE_NAME[proj.arp_rate]);
     b = put_u(put_s(b, "  "), proj.arp_oct);
     b = put_s(b, proj.arp_oct > 1 ? " octaves" : " octava");
     if (proj.arp_latch)
         put_s(b, "  fix");
-    cv_text(12, 22, &FONT_XS, t, K_DIM);
+    cv_text(8, 22, &FONT_XS, t, K_DIM);
     if (!proj.arp_on) {
-        cv_text(12, 50, &FONT_XS, "El POM 1 l'engega; mantén notes o acords.", K_DIM);
+        cv_text(8, 50, &FONT_XS, "El POM 1 l'engega; mantén notes o acords.", K_DIM);
         return;
     }
     if (!n)
-        cv_text(12, 50, &FONT_XS, "Mantén notes o un acord.", K_DIM);
+        cv_text(8, 50, &FONT_XS, "Mantén notes o un acord.", K_DIM);
     for (i = 0; i < n; i++) {            /* the notes it plays; the one sounding bright */
-        int32_t x = 8 + (i % 8) * 29, y = 46 + (i / 8) * 30;
+        int32_t x = 8 + (i % 8) * 28, y = 46 + (i / 8) * 30;
         int hot = on >= 0 && on % 12 == pool[i] % 12;
         put_note(t, pool[i]);
-        cv_round(x, y, 27, 24, 5, hot ? K_HOT : K_HOT_T);
+        cv_round(x, y, 26, 24, 5, hot ? K_HOT : K_HOT_T);
         text_c(x + 13, y + 4, &FONT_XS, t, hot ? K_WHITE : K_TEXT);
     }
 }
@@ -1930,9 +2011,9 @@ static void draw_seq(void)
         track_name(k->note, nm);
         if (sel)
             cv_round(2, y - 3, 236, 28, 6, K_PANEL);
-        cv_text(6, y + 2, &FONT_XS, nm, k->mute ? K_LINE : sel ? K_TEXT : K_DIM);
+        cv_text(5, vc(&FONT_XS, y, 22), &FONT_XS, nm, k->mute ? K_LINE : sel ? K_TEXT : K_DIM);
         for (s = 0; s < 16; s++) {
-            int32_t x = 40 + s * 12;
+            int32_t x = 44 + s * 12;
             int on = k->pat >> s & 1u, cur = s == pos;
             uint16_t c;
             if (s >= k->steps)
@@ -1949,38 +2030,38 @@ static void draw_touch(void)
     char t[40];
     int32_t w;
     uint32_t k, top = 0;
-    cv_text(10, 2, &FONT_S, "Tacte", K_TEXT);
+    cv_text(8, 3, &FONT_B, "Tacte", K_TEXT);
     if (PLAT_SMK37) {
-        cv_text(10, 24, &FONT_XS, proj.touch ? "Velocitat de les tecles" : "Velocitat fixa (pàgina Tecles)", K_DIM);
-        cv_text(10, 42, &FONT_XS, "El POM 1 tria tecles o velocitat fixa.", K_DIM);
-        cv_text(10, 60, &FONT_XS, "Les tecles no envien aftertouch.", K_DIM);
+        cv_text(8, 24, &FONT_XS, proj.touch ? "Velocitat de les tecles" : "Velocitat fixa (pàgina Tecles)", K_DIM);
+        cv_text(8, 42, &FONT_XS, "El POM 1 tria tecles o velocitat fixa.", K_DIM);
+        cv_text(8, 60, &FONT_XS, "Les tecles no envien aftertouch.", K_DIM);
         put_u(put_s(t, "Última velocitat "), ui.last_vel);
-        cv_text(10, 78, &FONT_XS, t, K_DIM);
+        cv_text(8, 78, &FONT_XS, t, K_DIM);
         return;
     }
     if (!touch_live) {
-        cv_text(10, 24, &FONT_XS, "Totes les notes amb la Velocitat", K_DIM);
-        cv_text(10, 38, &FONT_XS, "de Tecles. POM 1: de les tecles.", K_DIM);
-        cv_text(10, 58, &FONT_XS, "POM 3: aftertouch de les tecles.", K_DIM);
+        cv_text(8, 24, &FONT_XS, "Totes les notes amb la Velocitat", K_DIM);
+        cv_text(8, 38, &FONT_XS, "de Tecles. POM 1: de les tecles.", K_DIM);
+        cv_text(8, 58, &FONT_XS, "POM 3: aftertouch de les tecles.", K_DIM);
         return;
     }
-    cv_text(10, 22, &FONT_XS, proj.touch ? "Velocitat de les tecles" : "Velocitat fixa (pàgina Tecles)", K_DIM);
+    cv_text(8, 22, &FONT_XS, proj.touch ? "Velocitat de les tecles" : "Velocitat fixa (pàgina Tecles)", K_DIM);
     put_s(put_s(t, "Aftertouch "), proj.at_mode == AT_POLY ? "per nota" : proj.at_mode == AT_CHAN ? "per al canal" : "no");
-    cv_text(10, 36, &FONT_XS, t, K_DIM);
-    cv_text(10, 60, &FONT_XS, "Velocitat", K_DIM);
-    w = 150 * (int32_t)ui.last_vel / 127;
-    cv_round(76, 61, 150, 9, 3, K_LINE);
+    cv_text(8, 36, &FONT_XS, t, K_DIM);
+    cv_text(8, 60, &FONT_XS, "Velocitat", K_DIM);
+    w = 156 * (int32_t)ui.last_vel / 127;
+    cv_round(76, 61, 156, 9, 3, K_LINE);
     if (w)
         cv_round(76, 61, w < 6 ? 6 : w, 9, 3, K_HOT);
     for (k = 0; k < NKEYS; k++)
         if (at_sent[k] > top)
             top = at_sent[k];
-    cv_text(10, 78, &FONT_XS, "Pressió", K_DIM);
-    w = 150 * (int32_t)top / 127;
-    cv_round(76, 79, 150, 9, 3, K_LINE);
+    cv_text(8, 78, &FONT_XS, "Pressió", K_DIM);
+    w = 156 * (int32_t)top / 127;
+    cv_round(76, 79, 156, 9, 3, K_LINE);
     if (w)
         cv_round(76, 79, w < 6 ? 6 : w, 9, 3, K_COOL);
-    cv_text(10, 100, &FONT_XS, "De F3 a C5, totes dues; les set de dalt, velocitat.", K_DIM);
+    cv_text(8, 100, &FONT_XS, "De F3 a C5, totes dues; les set de dalt, velocitat.", K_DIM);
 }
 
 static int bt_bars(int rssi) { return rssi > -60 ? 3 : rssi > -75 ? 2 : 1; }   /* a device's signal */
@@ -2058,6 +2139,27 @@ static void draw_setup(void)                     /* the settings below; what the
         draw_touch();
         return;
     }
+    if (!FM1B_BLE && !PLAT_SMK37) {              /* what is plugged, and this firmware: a name, then what it says */
+        static const char *const ROW[4] = {"USB", "TRS", "Bateria", "Firmware"};
+        int plugged, bars = battery(&plugged), i;
+        for (i = 0; i < 4; i++) {
+            switch (i) {
+            case 0:
+                b = put_u(put_s(t, "entren "), plat_midi_count(PORT_USB, 0));
+                put_u(put_s(b, ", surten "), plat_midi_count(PORT_USB, 1));
+                break;
+            case 1: put_u(put_s(t, "entren "), plat_midi_count(PORT_TRS, 0)); break;
+            case 2: put_s(put_s(t, battery_word(bars)), plugged ? ", endollada" : ""); break;
+            default: put_s(t, "CTL-1 " APP_VERSION); break;
+            }
+            cv_text(8, 5 + i * 18, &FONT_XS, ROW[i], K_DIM);
+            cv_text(72, 5 + i * 18, &FONT_XS, t, K_TEXT);
+        }
+        cv_rect(8, 80, 224, 1, K_LINE);
+        cv_text(8, 86, &FONT_XS, "Els canvis es desen sols. SAVE: ara mateix.", K_DIM);
+        cv_text(8, 101, &FONT_XS, "Per actualitzar: engega amb REC premut.", K_DIM);
+        return;
+    }
     cv_text(10, 2, &FONT_S, "MIDI", K_TEXT);
     cv_text(236 - text_w(&FONT_XS, "CTL-1 " APP_VERSION), 4, &FONT_XS, "CTL-1 " APP_VERSION, K_DIM);
     b = put_u(put_s(t, "USB   in "), plat_midi_count(PORT_USB, 0));
@@ -2093,20 +2195,20 @@ static void draw_sound(void)                     /* the onboard GM synth: what i
     song_t g;
     all = song_get(n, &g) ? g.ms / 1000u : 0u;
     if (proj.sound == SOUND_OFF) {
-        cv_text(12, 2, &FONT_B, "No", K_TEXT);
-        cv_text(12, 24, &FONT_XS, "El POM 1 engega els sons GM interns.", K_DIM);
+        cv_text(8, 3, &FONT_B, "No", K_TEXT);
+        cv_text(8, 24, &FONT_XS, "El POM 1 engega els sons GM interns.", K_DIM);
         return;
     }
-    cv_text(12, 2, &FONT_B, proj.chan == 9 ? "Bateria" : GM_NAME(p), K_TEXT);
+    cv_text(8, 3, &FONT_B, proj.chan == 9 ? "Bateria" : GM_NAME(p), K_TEXT);
     if (proj.chan == 9)
         put_s(t, "Bateria GM, canal 10");
     else
         put_u(put_s(t, "Programa GM "), p + 1u);
-    cv_text(12, 21, &FONT_XS, t, K_DIM);
+    cv_text(8, 21, &FONT_XS, t, K_DIM);
     put_s(put_u(put_s(put_u(put_s(t, "Veus "), gm_voices), "   CPU "), plat_cpu_pct()), "%");
-    text_r(228, 21, &FONT_XS, t, K_DIM);
+    text_r(232, 21, &FONT_XS, t, K_DIM);
     /* the song: its title and artist, how far it is; PLAY starts it */
-    cv_round(6, 42, 228, 74, 6, K_PANEL);
+    cv_round(8, 42, 224, 74, 6, K_PANEL);
     if (!st_n) {
         no_songs();
         return;
@@ -2236,20 +2338,20 @@ static void draw_store(void)
     uint32_t i, n = song_sel(), del = save_held(), s = song.on ? song.ms / 1000u : 0u;
     song_t g;
     put_s(put_u(t, st_n), st_n == 1u ? " cançó" : " cançons");
-    cv_text(6, 5, &FONT_XS, t, K_TEXT);
+    cv_text(8, 5, &FONT_XS, t, K_TEXT);
     put_s(put_u(t, store_free(0) * ST_SEC / 1024u), " KB lliures");
-    text_r(234, 5, &FONT_XS, t, K_DIM);
-    cv_round(6, 21, 228, 11, 3, K_LINE);
+    text_r(232, 5, &FONT_XS, t, K_DIM);
+    cv_round(8, 21, 224, 11, 3, K_LINE);
     for (i = 0; i < st_n; i++) {
         uint32_t k;
         int32_t a, b;
         song_get(i, &g);
         k = st_secs(g.n);
-        a = 6 + (int32_t)(st_at[i] * 228u / ST_SECS);
-        b = 6 + (int32_t)((st_at[i] + k) * 228u / ST_SECS) - 1;
+        a = 8 + (int32_t)(st_at[i] * 224u / ST_SECS);
+        b = 8 + (int32_t)((st_at[i] + k) * 224u / ST_SECS) - 1;
         cv_rect(a, 21, b - a < 2 ? 2 : b - a, 11, i == n ? K_HOT : K_COOL);
     }
-    cv_round(6, 42, 228, 74, 6, K_PANEL);
+    cv_round(8, 42, 224, 74, 6, K_PANEL);
     if (!song_get(n, &g)) {
         no_songs();
         return;
@@ -2314,6 +2416,8 @@ static void draw_main(void)
             top = at_sent[k] > top ? at_sent[k] : top;
         h = hash(hash(h, 1u | ui.last_vel << 8 | top << 16), (uint32_t)touch_live | proj.touch << 1 | proj.at_mode << 2);
     } else if (ui.view == V_SETUP) {
+        int plugged, bars = battery(&plugged);
+        h = hash(h, (uint32_t)(bars + 1) | (uint32_t)plugged << 3);
         h = hash(hash(h, (uint32_t)proj.ble_off), plat_midi_count(PORT_BLE, 0) ^ plat_midi_count(PORT_BLE, 1) << 16);
         h = hash(hash(h, plat_midi_count(PORT_USB, 0) ^ plat_midi_count(PORT_USB, 1) << 16),
                  plat_midi_count(PORT_TRS, PLAT_SMK37 ? 1 : 0));
@@ -2482,8 +2586,9 @@ static void draw_knobs(void)
         knob_tag(t, &dots, &cur);
         xd = 237 - dots * 5;
         xt = xd - (dots ? 5 : 0) - text_w(&FONT_XS, t);
-        cv_rect(0, 5, xt - 5, 1, K_LINE);
-        cv_text(xt, vc(&FONT_XS, 0, 11), &FONT_XS, t, K_HOT);
+        cv_rect(0, 5, dots ? xt - 5 : 240, 1, K_LINE);
+        if (dots)                                /* (a page alone has its name on the top bar) */
+            cv_text(xt, vc(&FONT_XS, 0, 11), &FONT_XS, t, K_HOT);
         for (i = 0; i < (uint32_t)dots; i++)
             cv_rect(xd + (int32_t)i * 5, 4, 3, 3, (int)i == cur ? K_HOT : K_LINE);
     }
@@ -2537,6 +2642,8 @@ static void leds(void)
     uint32_t b = 1u << VIEW_BTN[ui.view], k = 0, db, dk = 0, i;
     if (song.on || (ui.playing && eng_beat_on()))   /* playing: PLAY green, bright on the beat */
         b |= LED_PLAY_GREEN;
+    if (ui.dirty)                        /* not saved yet */
+        b |= 1u << B_SAVE;
     if (ui.sustain)
         b |= 1u << B_ENV;
     if (eng_mod_val())
@@ -2904,6 +3011,14 @@ static void sp_screen(int all)
         sp_num(proj.tempo);
     }
     sp_cat(ui.playing ? ", playing" : ", stopped");
+    if (ui.view == V_SETUP) {
+        int plugged, bars = battery(&plugged);
+        if (bars >= 0) {
+            sp_cat(". Battery ");
+            sp_cat(battery_word(bars));
+            sp_cat(plugged ? ", plugged in" : "");
+        }
+    }
     if (ui.view == V_SEQ || ui.view == V_SETUP)       /* the status line where it matters (and fits) */
         return;
     if (ui.view != V_SOUND) {
